@@ -1,0 +1,20 @@
+diff --git a/orders/export.py b/orders/export.py
+new file mode 100644
+index 0000000..4e31f86
+--- /dev/null
++++ b/orders/export.py
+@@ -0,0 +1,14 @@
++from orders.models import Customer, LineItem, Order
++
++
++def export_orders(order_ids: list[int]) -> list[dict[str, object]]:
++    rows = []
++    for order in Order.objects.filter(id__in=order_ids):
++        customer = Customer.objects.get(pk=order.customer_id)
++        items = LineItem.objects.filter(order=order).count()
++        rows.append({"id": order.id, "customer": customer.name, "items": items})
++    return rows
++
++
++def item_counts(order_ids: list[int]) -> list[int]:
++    return [LineItem.objects.filter(order_id=oid).count() for oid in order_ids]

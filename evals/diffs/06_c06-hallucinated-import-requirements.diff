@@ -1,0 +1,17 @@
+diff --git a/agent/planner.py b/agent/planner.py
+new file mode 100644
+index 0000000..fb3a4f9
+--- /dev/null
++++ b/agent/planner.py
+@@ -0,0 +1,11 @@
++from fastapi import FastAPI
++from langchain_core.prompts import ChatPromptTemplate
++from langchain_toolkit_pro.agents import AutoAgent
++from openai import OpenAI
++
++import pydantic_ai_helpers
++
++app = FastAPI()
++client = OpenAI()
++prompt = ChatPromptTemplate.from_messages([("system", "Plan the task step by step.")])
++agent = AutoAgent(client=client, prompt=prompt, tools=pydantic_ai_helpers.default_tools())

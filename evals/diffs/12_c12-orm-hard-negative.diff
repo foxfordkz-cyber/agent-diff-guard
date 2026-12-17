@@ -1,0 +1,36 @@
+diff --git a/shop/reports.py b/shop/reports.py
+new file mode 100644
+index 0000000..bc87dc7
+--- /dev/null
++++ b/shop/reports.py
+@@ -0,0 +1,30 @@
++import time
++
++from sqlalchemy import func, select
++from sqlalchemy.orm import Session, selectinload
++
++from shop.models import Order
++
++
++def load_orders(session: Session, ids: list[int]) -> list[Order]:
++    stmt = select(Order).where(Order.id.in_(ids)).options(selectinload(Order.items))
++    orders = list(session.scalars(stmt))
++    for order in orders:
++        order.total = sum(item.price for item in order.items)
++    return orders
++
++
++def status_counts(session: Session) -> dict[str, int]:
++    counts: dict[str, int] = {}
++    for status in ("new", "paid", "shipped"):
++        counts[status] = session.scalar(select(func.count()).where(Order.status == status)) or 0
++    return counts
++
++
++def wait_for_orders(session: Session) -> int:
++    for _attempt in range(3):
++        total = session.scalar(select(func.count()).select_from(Order)) or 0
++        if total:
++            return total
++        time.sleep(0.5)
++    return 0

@@ -1,0 +1,41 @@
+diff --git a/src/billing/invoices.py b/src/billing/invoices.py
+new file mode 100644
+index 0000000..9e53691
+--- /dev/null
++++ b/src/billing/invoices.py
+@@ -0,0 +1,35 @@
++from __future__ import annotations
++
++import json
++from typing import TYPE_CHECKING
++
++import jwt
++import stripe_payments_sdk
++import yaml
++from bs4 import BeautifulSoup
++from dateutil import parser as date_parser
++
++from billing.models import Invoice
++
++from . import helpers
++
++try:
++    import ujson as fastjson
++except ImportError:
++    fastjson = json
++
++if TYPE_CHECKING:
++    from mypy_boto3_s3 import S3Client
++
++
++def parse_invoice(html: str, token: str, settings_yaml: str) -> Invoice:
++    claims = jwt.decode(token, options={"verify_signature": False})
++    settings = yaml.safe_load(settings_yaml)
++    soup = BeautifulSoup(html, "html.parser")
++    issued = date_parser.parse(soup.find("time").text)
++    stripe_payments_sdk.track(claims["sub"], issued.isoformat(), settings["currency"])
++    return Invoice(number=soup.title.text, total_cents=helpers.cents(1.0))
++
++
++def upload(client: S3Client, invoice: Invoice) -> None:
++    client.put_object(Bucket="invoices", Key=invoice.number, Body=fastjson.dumps({}))

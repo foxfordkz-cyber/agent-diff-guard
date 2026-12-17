@@ -1,0 +1,14 @@
+[project]
+name = "billing"
+version = "1.2.0"
+requires-python = ">=3.11"
+dependencies = [
+  "PyYAML>=6",
+  "PyJWT>=2.8",
+  "python-dateutil",
+  "beautifulsoup4==4.12.3",
+  "requests",
+]
+
+[project.optional-dependencies]
+fast = ["orjson>=3.10"]

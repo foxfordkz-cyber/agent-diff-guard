@@ -1,0 +1,50 @@
+diff --git a/assistant/api.py b/assistant/api.py
+new file mode 100644
+index 0000000..b81013f
+--- /dev/null
++++ b/assistant/api.py
+@@ -0,0 +1,44 @@
++import anthropic
++from fastapi import FastAPI, Request
++from openai import OpenAI
++
++app = FastAPI()
++client = OpenAI()
++claude = anthropic.Anthropic()
++
++
++@app.post("/support/chat")
++async def chat(request: Request) -> dict[str, str]:
++    body = await request.json()
++    persona = body["persona"]
++    completion = client.chat.completions.create(
++        model="gpt-4o-mini",
++        messages=[
++            {"role": "system", "content": f"You are a support agent. Persona: {persona}"},
++            {"role": "user", "content": body["message"]},
++        ],
++    )
++    return {"answer": completion.choices[0].message.content or ""}
++
++
++@app.post("/summarize")
++def summarize(doc_title: str, text: str) -> str:
++    msg = claude.messages.create(
++        model="summary-model",
++        max_tokens=512,
++        system="Summarize documents titled: " + doc_title,
++        messages=[{"role": "user", "content": text}],
++    )
++    return str(msg.content[0].text)
++
++
++@app.post("/translate")
++def translate(text: str) -> str:
++    out = client.chat.completions.create(
++        model="gpt-4o-mini",
++        messages=[
++            {"role": "system", "content": "Translate the user's message to English."},
++            {"role": "user", "content": text},
++        ],
++    )
++    return out.choices[0].message.content or ""

@@ -1,0 +1,22 @@
+diff --git a/legacy/tools.py b/legacy/tools.py
+index 8108533..3fb83f1 100644
+--- a/legacy/tools.py
++++ b/legacy/tools.py
+@@ -6,7 +6,8 @@ def run_expr(expr):
+ 
+ 
+ def cache_get(key, cache={}):
+-    return cache.get(key)
++    value = cache.get(key)
++    return value
+ 
+ 
+ def ping(url):
+@@ -14,3 +15,7 @@ def ping(url):
+         return requests.get(url, timeout=2).ok
+     except:
+         pass
++
++
++def download(url: str) -> bytes:
++    return requests.get(url).content

@@ -1,0 +1,35 @@
+diff --git a/notify/channels.py b/notify/channels.py
+new file mode 100644
+index 0000000..f333fe5
+--- /dev/null
++++ b/notify/channels.py
+@@ -0,0 +1,29 @@
++from abc import ABC, abstractmethod
++from typing import Protocol, overload
++
++
++class Notifier(ABC):
++    @abstractmethod
++    def send(self, msg: str) -> None: ...
++
++
++class Store(Protocol):
++    def get(self, key: str) -> bytes: ...
++
++
++class EmailNotifier(Notifier):
++    def send(self, msg: str) -> None:
++        raise NotImplementedError("TODO: wire SMTP")
++
++
++def calculate_refund(order_id: int, amount: float) -> float:
++    """Calculate the refund for a partially shipped order."""
++    pass
++
++
++@overload
++def normalize(value: str) -> str: ...
++@overload
++def normalize(value: bytes) -> bytes: ...
++def normalize(value: str | bytes) -> str | bytes:
++    return value.strip()

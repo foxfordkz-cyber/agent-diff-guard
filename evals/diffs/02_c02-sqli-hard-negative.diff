@@ -1,0 +1,30 @@
+diff --git a/app/queries.py b/app/queries.py
+new file mode 100644
+index 0000000..82f0a43
+--- /dev/null
++++ b/app/queries.py
+@@ -0,0 +1,24 @@
++import sqlite3
++
++from sqlalchemy import text
++from sqlalchemy.orm import Session
++
++USERS_TABLE = "users"
++ARCHIVE_TABLE = "users_archive"
++
++
++def find_by_email(conn: sqlite3.Connection, term: str) -> list[tuple[object, ...]]:
++    cur = conn.cursor()
++    cur.execute("SELECT id FROM users WHERE email LIKE ?", (f"%{term}%",))
++    return cur.fetchall()
++
++
++def get_user(conn: sqlite3.Connection, user_id: int) -> tuple[object, ...] | None:
++    cur = conn.cursor()
++    cur.execute(f"SELECT id, email FROM {USERS_TABLE} WHERE id = ?", (user_id,))
++    return cur.fetchone()
++
++
++def archive(session: Session, user_id: int) -> None:
++    stmt = text(f"INSERT INTO {ARCHIVE_TABLE} SELECT * FROM {USERS_TABLE} WHERE id = :uid")
++    session.execute(stmt.bindparams(uid=user_id))

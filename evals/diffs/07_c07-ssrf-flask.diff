@@ -1,0 +1,25 @@
+diff --git a/web/preview.py b/web/preview.py
+new file mode 100644
+index 0000000..d315029
+--- /dev/null
++++ b/web/preview.py
+@@ -0,0 +1,19 @@
++import requests
++from flask import Flask, request
++
++app = Flask(__name__)
++
++
++@app.get("/preview")
++def preview() -> str:
++    target = request.args.get("url", "")
++    resp = requests.get(target, timeout=5)
++    return resp.text[:500]
++
++
++@app.post("/webhooks/test")
++def test_webhook() -> dict[str, bool]:
++    payload = request.get_json()
++    hook = payload["callback"]
++    requests.post(hook, json={"ping": True}, timeout=3)
++    return {"ok": True}

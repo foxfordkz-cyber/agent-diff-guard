@@ -7,8 +7,12 @@ post-image source with a trailing ``# expect: ADG001[,ADG002]`` comment; the
 marker is stripped before the diff is taken and turned into an exact
 ``(rule_id, path, line)`` label, so no line number is counted by hand.
 
+It also writes, for every case, the unified diff to ``evals/diffs/NN_<id>.diff``
+and the pre-image to ``evals/fixtures/<id>/``, so ``git apply`` of the diff inside
+a copy of the fixture reproduces the post-image.
+
 Run ``python evals/build_dataset.py`` to regenerate, or with ``--check`` to fail
-when the committed dataset is stale.
+when the committed dataset, diffs or fixtures are stale.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,7 +32,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-DATASET_PATH = Path(__file__).with_name("dataset.json")
+EVALS_DIR = Path(__file__).parent
+DATASET_PATH = EVALS_DIR / "dataset.json"
+GENERATED_DIRS = ("diffs", "fixtures")
 MARKER = re.compile(r"\s*# expect: (ADG\d{3}(?:,ADG\d{3})*)\s*$")
 HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 GIT_ENV = {
@@ -1257,7 +1264,7 @@ def _added_lines(diff: str) -> dict[str, set[int]]:
     return added
 
 
-def build_case(case: Case) -> dict[str, Any]:
+def build_case(case: Case, number: int) -> dict[str, Any]:
     if any(MARKER.search(text) for text in case.pre.values()):
         raise ValueError(f"{case.id}: markers are only allowed in post-images")
     with tempfile.TemporaryDirectory(prefix="adg-case-") as tmp:
@@ -1266,7 +1273,7 @@ def build_case(case: Case) -> dict[str, Any]:
         for rel, text in case.pre.items():
             target = repo / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
+            target.write_text(text, encoding="utf-8", newline="\n")
         _git(repo, "add", "-A")
         _git(repo, "commit", "--quiet", "--allow-empty", "-m", "pre")
         for old, new in case.renames.items():
@@ -1282,12 +1289,12 @@ def build_case(case: Case) -> dict[str, Any]:
             clean, labels = _strip_markers(post_text)
             expected.extend({"rule_id": rule, "path": rel, "line": line} for line, rule in labels)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(clean, encoding="utf-8")
+            target.write_text(clean, encoding="utf-8", newline="\n")
         _git(repo, "add", "-A")
         diff = _git(repo, "diff", "--cached", "-M", "--no-color", "--no-ext-diff")
         diff_u0 = _git(repo, "diff", "--cached", "-M", "-U0", "--no-color", "--no-ext-diff")
         tracked = _git(repo, "ls-files").splitlines()
-        files = {rel: (repo / rel).read_text(encoding="utf-8") for rel in sorted(tracked)}
+        files = {rel: (repo / rel).read_bytes().decode("utf-8") for rel in sorted(tracked)}
 
     added = _added_lines(diff_u0)
     for label in expected:
@@ -1306,6 +1313,8 @@ def build_case(case: Case) -> dict[str, Any]:
     expected.sort(key=lambda item: (item["path"], item["line"], item["rule_id"]))
     return {
         "id": case.id,
+        "diff_path": f"diffs/{number:02d}_{case.id}.diff",
+        "fixture_dir": f"fixtures/{case.id}",
         "title": case.title,
         "kind": case.kind,
         "rules": list(case.rules),
@@ -1324,8 +1333,28 @@ def build_dataset() -> dict[str, Any]:
     return {
         "version": 1,
         "generated_by": "evals/build_dataset.py",
-        "cases": [build_case(case) for case in CASES],
+        "cases": [build_case(case, number) for number, case in enumerate(CASES, start=1)],
     }
+
+
+def generated_files(dataset: dict[str, Any]) -> dict[str, str]:
+    """Every file the builder owns, keyed by POSIX path relative to ``evals/``."""
+    out = {"dataset.json": render(dataset)}
+    pre_images = {case.id: case.pre for case in CASES}
+    for entry in dataset["cases"]:
+        out[entry["diff_path"]] = entry["diff"]
+        for rel, text in pre_images[entry["id"]].items():
+            out[f"{entry['fixture_dir']}/{rel}"] = text
+    return out
+
+
+def on_disk_files() -> dict[str, str]:
+    found = {"dataset.json": DATASET_PATH} if DATASET_PATH.exists() else {}
+    for top in GENERATED_DIRS:
+        for path in sorted((EVALS_DIR / top).rglob("*")):
+            if path.is_file():
+                found[path.relative_to(EVALS_DIR).as_posix()] = path
+    return {rel: path.read_bytes().decode("utf-8") for rel, path in found.items()}
 
 
 def render(dataset: dict[str, Any]) -> str:
@@ -1336,14 +1365,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--check", action="store_true", help="fail if dataset.json is out of date")
     args = parser.parse_args(argv)
-    text = render(build_dataset())
+    wanted = generated_files(build_dataset())
     if args.check:
-        current = DATASET_PATH.read_text(encoding="utf-8") if DATASET_PATH.exists() else ""
-        if current != text:
-            print("evals/dataset.json is out of date; run python evals/build_dataset.py", file=sys.stderr)
+        current = on_disk_files()
+        stale = sorted(rel for rel in wanted.keys() | current.keys() if wanted.get(rel) != current.get(rel))
+        if stale:
+            for rel in stale:
+                print(f"stale: evals/{rel}", file=sys.stderr)
+            print("run python evals/build_dataset.py", file=sys.stderr)
             return 1
         return 0
-    DATASET_PATH.write_text(text, encoding="utf-8")
+    for top in GENERATED_DIRS:
+        shutil.rmtree(EVALS_DIR / top, ignore_errors=True)
+    for rel, text in wanted.items():
+        target = EVALS_DIR / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8", newline="\n")
     return 0
 
 

@@ -1,0 +1,41 @@
+diff --git a/pyproject.toml b/pyproject.toml
+index 9d68142..8a87ce4 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -12,4 +12,5 @@ dependencies = [
+   "PyYAML>=6.0",
+   "openai>=1.30",
+   "anthropic>=0.30",
++  "tenacity>=8.2",
+ ]
+diff --git a/services/legacy_mailer.py b/services/mailer.py
+similarity index 66%
+rename from services/legacy_mailer.py
+rename to services/mailer.py
+index 5d75d7b..a764436 100644
+--- a/services/legacy_mailer.py
++++ b/services/mailer.py
+@@ -1,6 +1,8 @@
+ import smtplib
+ from email.message import EmailMessage
+ 
++from tenacity import retry, stop_after_attempt
++
+ SMTP_HOST = "smtp.internal.example.com"
+ 
+ 
+@@ -12,6 +14,14 @@ def build(to: str, subject: str, body: str) -> EmailMessage:
+     return msg
+ 
+ 
++@retry(stop=stop_after_attempt(3))
+ def send(msg: EmailMessage) -> None:
+     with smtplib.SMTP(SMTP_HOST, timeout=10) as smtp:
+         smtp.send_message(msg)
++
++
++def send_quietly(msg: EmailMessage) -> None:
++    try:
++        send(msg)
++    except BaseException:
++        pass

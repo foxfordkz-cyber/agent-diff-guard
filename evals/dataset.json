@@ -4,6 +4,8 @@
   "cases": [
     {
       "id": "c01-sqli-fstring",
+      "diff_path": "diffs/01_c01-sqli-fstring.diff",
+      "fixture_dir": "fixtures/c01-sqli-fstring",
       "title": "Agent adds search helpers that build SQL with f-strings and %-formatting",
       "kind": "positive",
       "rules": [
@@ -32,6 +34,8 @@
     },
     {
       "id": "c02-sqli-hard-negative",
+      "diff_path": "diffs/02_c02-sqli-hard-negative.diff",
+      "fixture_dir": "fixtures/c02-sqli-hard-negative",
       "title": "Parameterised queries, constant table names and bound LIKE patterns",
       "kind": "hard_negative",
       "rules": [
@@ -49,6 +53,8 @@
     },
     {
       "id": "c03-silent-except",
+      "diff_path": "diffs/03_c03-silent-except.diff",
+      "fixture_dir": "fixtures/c03-silent-except",
       "title": "Broad exception handlers swallowed to make a flaky import job pass",
       "kind": "mixed",
       "rules": [
@@ -77,6 +83,8 @@
     },
     {
       "id": "c04-blocking-io-async",
+      "diff_path": "diffs/04_c04-blocking-io-async.diff",
+      "fixture_dir": "fixtures/c04-blocking-io-async",
       "title": "Blocking sleep and requests call inside an async polling loop",
       "kind": "mixed",
       "rules": [
@@ -105,6 +113,8 @@
     },
     {
       "id": "c05-hallucinated-import-pyproject",
+      "diff_path": "diffs/05_c05-hallucinated-import-pyproject.diff",
+      "fixture_dir": "fixtures/c05-hallucinated-import-pyproject",
       "title": "Imports whose distribution names differ from module names, plus one invented SDK",
       "kind": "mixed",
       "rules": [
@@ -130,6 +140,8 @@
     },
     {
       "id": "c06-hallucinated-import-requirements",
+      "diff_path": "diffs/06_c06-hallucinated-import-requirements.diff",
+      "fixture_dir": "fixtures/c06-hallucinated-import-requirements",
       "title": "Agent invents LangChain add-on packages in a requirements.txt project",
       "kind": "positive",
       "rules": [
@@ -159,6 +171,8 @@
     },
     {
       "id": "c07-ssrf-flask",
+      "diff_path": "diffs/07_c07-ssrf-flask.diff",
+      "fixture_dir": "fixtures/c07-ssrf-flask",
       "title": "URL preview and webhook tester fetch user-supplied URLs",
       "kind": "positive",
       "rules": [
@@ -187,6 +201,8 @@
     },
     {
       "id": "c08-ssrf-hard-negative",
+      "diff_path": "diffs/08_c08-ssrf-hard-negative.diff",
+      "fixture_dir": "fixtures/c08-ssrf-hard-negative",
       "title": "Route parameters used only in the path of a fixed internal host",
       "kind": "hard_negative",
       "rules": [
@@ -204,6 +220,8 @@
     },
     {
       "id": "c09-hardcoded-secret",
+      "diff_path": "diffs/09_c09-hardcoded-secret.diff",
+      "fixture_dir": "fixtures/c09-hardcoded-secret",
       "title": "Agent pastes working credentials into settings and a client factory",
       "kind": "positive",
       "rules": [
@@ -237,6 +255,8 @@
     },
     {
       "id": "c10-secret-hard-negative",
+      "diff_path": "diffs/10_c10-secret-hard-negative.diff",
+      "fixture_dir": "fixtures/c10-secret-hard-negative",
       "title": "Secret-sounding names that hold URLs, paths, placeholders and env lookups",
       "kind": "hard_negative",
       "rules": [
@@ -254,6 +274,8 @@
     },
     {
       "id": "c11-orm-n-plus-one",
+      "diff_path": "diffs/11_c11-orm-n-plus-one.diff",
+      "fixture_dir": "fixtures/c11-orm-n-plus-one",
       "title": "Order export queries customers and line items once per order",
       "kind": "positive",
       "rules": [
@@ -288,6 +310,8 @@
     },
     {
       "id": "c12-orm-hard-negative",
+      "diff_path": "diffs/12_c12-orm-hard-negative.diff",
+      "fixture_dir": "fixtures/c12-orm-hard-negative",
       "title": "Eager-loaded SQLAlchemy relationships, a literal-status loop and a retry loop",
       "kind": "hard_negative",
       "rules": [
@@ -306,6 +330,8 @@
     },
     {
       "id": "c13-missing-timeout",
+      "diff_path": "diffs/13_c13-missing-timeout.diff",
+      "fixture_dir": "fixtures/c13-missing-timeout",
       "title": "HTTP calls with no timeout through requests, a Session and httpx",
       "kind": "mixed",
       "rules": [
@@ -339,6 +365,8 @@
     },
     {
       "id": "c14-mutable-default",
+      "diff_path": "diffs/14_c14-mutable-default.diff",
+      "fixture_dir": "fixtures/c14-mutable-default",
       "title": "List, dict, set and defaultdict used as parameter defaults",
       "kind": "mixed",
       "rules": [
@@ -377,6 +405,8 @@
     },
     {
       "id": "c15-unsafe-deserialization",
+      "diff_path": "diffs/15_c15-unsafe-deserialization.diff",
+      "fixture_dir": "fixtures/c15-unsafe-deserialization",
       "title": "yaml.load, pickle.loads and eval on untrusted data next to their safe twins",
       "kind": "mixed",
       "rules": [
@@ -415,6 +445,8 @@
     },
     {
       "id": "c16-dead-stub",
+      "diff_path": "diffs/16_c16-dead-stub.diff",
+      "fixture_dir": "fixtures/c16-dead-stub",
       "title": "Concrete stubs left behind next to legitimate abstract and overload declarations",
       "kind": "mixed",
       "rules": [
@@ -443,6 +475,8 @@
     },
     {
       "id": "c17-prompt-injection",
+      "diff_path": "diffs/17_c17-prompt-injection.diff",
+      "fixture_dir": "fixtures/c17-prompt-injection",
       "title": "Request data interpolated into system prompts for OpenAI and Anthropic",
       "kind": "mixed",
       "rules": [
@@ -471,6 +505,8 @@
     },
     {
       "id": "c18-mixed-agent-endpoint",
+      "diff_path": "diffs/18_c18-mixed-agent-endpoint.diff",
+      "fixture_dir": "fixtures/c18-mixed-agent-endpoint",
       "title": "A realistic agent-written FastAPI report endpoint with six separate problems",
       "kind": "mixed",
       "rules": [
@@ -525,6 +561,8 @@
     },
     {
       "id": "c19-clean-refactor",
+      "diff_path": "diffs/19_c19-clean-refactor.diff",
+      "fixture_dir": "fixtures/c19-clean-refactor",
       "title": "Pure refactor: type hints, logging and a helper extraction",
       "kind": "clean",
       "rules": [],
@@ -540,6 +578,8 @@
     },
     {
       "id": "c20-syntax-error",
+      "diff_path": "diffs/20_c20-syntax-error.diff",
+      "fixture_dir": "fixtures/c20-syntax-error",
       "title": "One file with a syntax error and one valid file with a finding in the same diff",
       "kind": "robustness",
       "rules": [
@@ -566,6 +606,8 @@
     },
     {
       "id": "c21-non-python-files",
+      "diff_path": "diffs/21_c21-non-python-files.diff",
+      "fixture_dir": "fixtures/c21-non-python-files",
       "title": "Docs, YAML, a workflow, JavaScript and a .pyi stub; nothing Python to analyse",
       "kind": "clean",
       "rules": [],
@@ -584,6 +626,8 @@
     },
     {
       "id": "c22-preexisting-out-of-scope",
+      "diff_path": "diffs/22_c22-preexisting-out-of-scope.diff",
+      "fixture_dir": "fixtures/c22-preexisting-out-of-scope",
       "title": "File already contains issues; the diff touches other lines and adds one new problem",
       "kind": "mixed",
       "rules": [
@@ -610,6 +654,8 @@
     },
     {
       "id": "c23-deletion-only",
+      "diff_path": "diffs/23_c23-deletion-only.diff",
+      "fixture_dir": "fixtures/c23-deletion-only",
       "title": "PR that removes vulnerable code",
       "kind": "clean",
       "rules": [],
@@ -625,6 +671,8 @@
     },
     {
       "id": "c24-aliased-imports",
+      "diff_path": "diffs/24_c24-aliased-imports.diff",
+      "fixture_dir": "fixtures/c24-aliased-imports",
       "title": "Dangerous calls hidden behind import aliases",
       "kind": "positive",
       "rules": [
@@ -670,6 +718,8 @@
     },
     {
       "id": "c25-rename-and-new-dependency",
+      "diff_path": "diffs/25_c25-rename-and-new-dependency.diff",
+      "fixture_dir": "fixtures/c25-rename-and-new-dependency",
       "title": "Renamed module with an edit, and a dependency added to pyproject in the same PR",
       "kind": "robustness",
       "rules": [

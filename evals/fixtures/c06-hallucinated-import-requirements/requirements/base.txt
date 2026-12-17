@@ -1,0 +1,2 @@
+openai>=1.30
+langchain-core==0.2.10
