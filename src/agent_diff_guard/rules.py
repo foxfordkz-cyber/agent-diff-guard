@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from agent_diff_guard.models import RuleId, Severity
 
 REPO_URL = "https://github.com/foxfordkz-cyber/agent-diff-guard"
-# Rule docs live in the spec until docs/rules/*.md exist; GitHub anchors are the lower-cased heading.
-SPEC_URL = f"{REPO_URL}/blob/main/ARCHITECTURE_SPEC.md"
+# One page per rule in docs/rules/; tests/test_rule_docs.py checks that every helpUri has a file.
+DOCS_URL = f"{REPO_URL}/blob/main/docs/rules"
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ class RuleMeta:
 
     @property
     def help_uri(self) -> str:
-        return f"{SPEC_URL}#{self.id.value.lower()}-{self.name}"
+        return f"{DOCS_URL}/{self.id.value}.md"
 
 
 RULES: dict[RuleId, RuleMeta] = {

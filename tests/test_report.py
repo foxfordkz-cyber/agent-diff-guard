@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -12,7 +11,6 @@ from pydantic import ValidationError
 
 from agent_diff_guard.engine import MemorySource, scan
 from agent_diff_guard.models import AuditReport, Finding, RuleId, Severity, SourceSpan, ToolInfo
-from agent_diff_guard.rules import RULES, SPEC_URL
 from agent_diff_guard.sarif import to_sarif
 
 
@@ -41,19 +39,6 @@ def test_gate_cannot_claim_pass_with_a_blocking_finding() -> None:
 def test_committed_json_schema_matches_the_model() -> None:
     committed = json.loads((ROOT / "schemas" / "audit_report.schema.json").read_text(encoding="utf-8"))
     assert committed == AuditReport.model_json_schema(mode="serialization")
-
-
-def _github_anchor(heading: str) -> str:
-    return re.sub(r"[^a-z0-9 -]", "", heading.lower()).replace(" ", "-")
-
-
-def test_every_help_uri_points_at_a_heading_in_the_spec() -> None:
-    spec = (ROOT / "ARCHITECTURE_SPEC.md").read_text(encoding="utf-8")
-    anchors = {_github_anchor(h) for h in re.findall(r"^#+ (.+)$", spec, flags=re.MULTILINE)}
-    for meta in RULES.values():
-        url, _, anchor = meta.help_uri.partition("#")
-        assert url == SPEC_URL
-        assert anchor in anchors, meta.help_uri
 
 
 def test_sarif_shape(scan_change: ScanChange) -> None:
