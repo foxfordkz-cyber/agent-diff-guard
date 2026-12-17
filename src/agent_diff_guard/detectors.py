@@ -39,9 +39,10 @@ class Module:
     aliases: dict[str, str]  # local name -> qualified name, from every import in the file
     constants: frozenset[str]  # module-level UPPER_CASE names bound once to a str literal
     project: ProjectContext
+    siblings: frozenset[str]  # modules importable by bare name from this file's directory
 
     @classmethod
-    def build(cls, path: str, tree: ast.Module, project: ProjectContext) -> Module:
+    def build(cls, path: str, tree: ast.Module, project: ProjectContext, siblings: frozenset[str]) -> Module:
         aliases: dict[str, str] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -64,7 +65,7 @@ class Module:
             for t in stmt.targets
             if isinstance(t, ast.Name) and t.id.isupper() and bound[t.id] == 1
         )
-        return cls(path, tree, aliases, constants, project)
+        return cls(path, tree, aliases, constants, project, siblings)
 
     def qualname(self, expr: ast.expr) -> str | None:
         """`rq.get` -> 'requests.get' given `import requests as rq`. Unimported names stay as-is."""
@@ -234,7 +235,7 @@ def unresolvable_import(m: Module) -> Iterator[Hit]:
         modules = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
         for module in modules:
             top = module.split(".")[0]
-            if top and top != "__future__" and not m.project.resolves(top):
+            if top and top != "__future__" and top not in m.siblings and not m.project.resolves(top):
                 yield Hit(
                     RuleId.UNRESOLVABLE_IMPORT,
                     node,
@@ -419,7 +420,7 @@ def _secret_hit(lit: ast.Constant, where: str) -> Hit:
         lit,
         Severity.CRITICAL,
         0.9,
-        f"Hard-coded credential in {where} ({value[:4]}… len={len(value)}): load it from the "
+        f"Hard-coded credential in {where} ({value[:4]}... len={len(value)}): load it from the "
         "environment or a secret store, and rotate it.",
         redact=value,
     )

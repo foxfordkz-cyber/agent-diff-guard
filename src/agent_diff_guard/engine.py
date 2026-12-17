@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from collections.abc import Mapping
-from pathlib import Path
+from collections.abc import Iterable, Mapping
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from agent_diff_guard import __version__
@@ -31,6 +31,21 @@ class FileSource(Protocol):
     def project_files(self) -> Mapping[str, str]:
         """Manifests (with text) and top-level module paths (text may be empty) for ProjectContext."""
 
+    def sibling_modules(self, path: str) -> frozenset[str]:
+        """Modules importable by bare name next to `path` (script dir / pytest rootdir semantics)."""
+
+
+def _modules_next_to(path: str, paths: Iterable[str]) -> frozenset[str]:
+    """`tests/conftest.py`, `tests/helpers/x.py` -> {'conftest', 'helpers'} for a file in tests/."""
+    parent = PurePosixPath(path).parent
+    names = set()
+    for p in map(PurePosixPath, paths):
+        if p.suffix == ".py" and p.parent == parent:
+            names.add(p.stem)
+        elif p.suffix == ".py" and p.parent.parent == parent:
+            names.add(p.parent.name)
+    return frozenset(names)
+
 
 class MemorySource:
     def __init__(self, files: Mapping[str, str]) -> None:
@@ -41,6 +56,9 @@ class MemorySource:
 
     def project_files(self) -> Mapping[str, str]:
         return self.files
+
+    def sibling_modules(self, path: str) -> frozenset[str]:
+        return _modules_next_to(path, self.files)
 
 
 class DirSource:
@@ -69,6 +87,11 @@ class DirSource:
             for entry in req_dir.glob("*.txt"):
                 out[entry.relative_to(self.root).as_posix()] = entry.read_text(encoding="utf-8", errors="replace")
         return out
+
+    def sibling_modules(self, path: str) -> frozenset[str]:
+        directory = (self.root / path).parent
+        found = [p.relative_to(self.root).as_posix() for p in (*directory.glob("*.py"), *directory.glob("*/*.py"))]
+        return _modules_next_to(path, found)
 
 
 def _column(line: str, byte_offset: int) -> int:
@@ -125,7 +148,7 @@ def scan(diff_text: str, source: FileSource, *, fail_on: Severity = Severity.HIG
             issues.append(ParseIssue(path=fd.path, line=exc.lineno or None, message=f"syntax error: {exc.msg}"))
             continue
         scanned.append(fd.path)
-        module = Module.build(fd.path, tree, project)
+        module = Module.build(fd.path, tree, project, source.sibling_modules(fd.path))
         lines = text.splitlines()
         added = fd.added_lines
         for detector in DETECTORS:

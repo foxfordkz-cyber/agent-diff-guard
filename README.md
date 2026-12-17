@@ -120,6 +120,12 @@ the spec says on 25 small synthetic PRs, nothing about real-world precision. The
 `tests/test_detectors.py` include cases the rules are known to miss (a blocking helper one call
 away, `q += user_input`). A held-out set of real agent PRs is the next thing the numbers need.
 
+One check outside the eval set: running `adg scan --base main` on this repository's own pass-1
+branch found a false-positive class the 25 cases did not have (`from conftest import ...` in
+`tests/` reported as ADG003). Sibling modules now count as first-party, with a regression test.
+The one remaining finding outside `evals/` is ADG006 on a deliberately secret-looking literal in
+`tests/test_detectors.py`, which the rule is specified to report.
+
 How the dataset is built: [`evals/build_dataset.py`](evals/build_dataset.py) holds each case as a
 pre-image and a post-image with `# expect: ADGxxx` markers. It commits both into a throw-away git
 repository, records the real `git diff`, turns the markers into `(rule, path, line)` labels, and

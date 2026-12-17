@@ -148,6 +148,14 @@ def test_adg003_resolves_against_manifests_and_layout(scan_change: ScanChange) -
     assert hits(report) == [("ADG003", 4)]
 
 
+def test_adg003_sibling_module_is_first_party(scan_change: ScanChange) -> None:
+    # Found by running adg on its own branch: tests import `conftest`, which pytest puts on sys.path.
+    report = scan_change(
+        {"tests/conftest.py": "X = 1\n", "tests/test_a.py": "from conftest import X\nimport nope_pkg\n"}
+    )
+    assert hits(report) == [("ADG003", 2)]
+
+
 def test_adg003_dependency_added_in_same_diff_counts(scan_change: ScanChange) -> None:
     report = scan_change(
         {
