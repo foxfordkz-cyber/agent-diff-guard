@@ -146,7 +146,7 @@ None of this exists in the code yet; it is designed in [ARCHITECTURE_SPEC.md](AR
 - PyPI existence check for ADG003 (to separate "not declared" from "does not exist").
 - MCP server (`mcp>=2.3,<3`) so an agent can audit its own diff before opening a PR.
 - Budgeted LLM verifier that can confirm or downgrade, never add, findings.
-- A packaged GitHub Action and a PyPI release.
+- A packaged GitHub Action.
 
 ## Development
 
@@ -158,3 +158,16 @@ pytest -q && ruff check . && mypy && python evals/build_dataset.py --check
 
 The tests run the engine on real `git diff` output from temporary repositories; nothing is mocked.
 CI runs on Python 3.11, 3.12 and 3.13 on Ubuntu, plus 3.13 on Windows.
+
+## Releasing
+
+The version lives in `src/agent_diff_guard/__init__.py`; `pyproject.toml` reads it from there.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds the sdist and wheel on every
+pull request and installs the wheel on Ubuntu and Windows to run a scan. Pushing a tag `v<version>`
+that matches the package version publishes to PyPI through
+[Trusted Publishing](https://docs.pypi.org/trusted-publishers/), which needs one step by the repository
+owner before the first release: on PyPI, add a pending trusted publisher for project
+`agent-diff-guard` with this repository, workflow `release.yml` and environment `pypi`. GitHub
+creates the `pypi` environment on first use; adding required reviewers to it in the repository
+settings makes each upload wait for a manual approval.
+Move the changelog's "unreleased" heading to the release date before tagging.

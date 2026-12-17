@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from agent_diff_guard import __version__
 from agent_diff_guard.diff_parser import DiffParseError
 from agent_diff_guard.engine import DirSource, scan
 from agent_diff_guard.evaluate import render_table, run
@@ -77,6 +78,7 @@ def _eval(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="adg", description=__doc__.splitlines()[0] if __doc__ else None)
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("scan", help="check the lines a diff adds")

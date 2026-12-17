@@ -4,15 +4,23 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-diff-guard"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Deterministic AST checks for bugs AI coding agents introduce in pull requests"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2.9"]
+keywords = ["ai-agents", "code-review", "static-analysis", "ast", "sarif", "pull-requests"]
 classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+  "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
@@ -24,6 +32,14 @@ agent-diff-guard = "agent_diff_guard.cli:main"
 
 [project.urls]
 Repository = "https://github.com/foxfordkz-cyber/agent-diff-guard"
+Issues = "https://github.com/foxfordkz-cyber/agent-diff-guard/issues"
+Changelog = "https://github.com/foxfordkz-cyber/agent-diff-guard/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/agent_diff_guard/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/evals", "/schemas", "/README.md", "/CHANGELOG.md", "/ARCHITECTURE_SPEC.md", "/pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_diff_guard"]
