@@ -75,3 +75,14 @@ def test_mode_only_change_has_no_hunks() -> None:
 def test_malformed_hunks_raise_instead_of_guessing(body: str) -> None:
     with pytest.raises(DiffParseError):
         parse_unified_diff("--- a/f.py\n+++ b/f.py\n" + body)
+
+
+def test_pre_image_is_rebuilt_from_the_post_image_and_hunks(repo: Repo) -> None:
+    before = "".join(f"line {i}\n" for i in range(30))
+    after = before.replace("line 2\n", "").replace("line 15\n", "changed\nadded\n") + "tail\n"
+    repo.write({"m.py": before})
+    repo.commit()
+    repo.write({"m.py": after, "new.py": "x = 1\n"})
+    files = {f.path: f for f in parse_unified_diff(repo.diff())}
+    assert files["m.py"].pre_image(after) == before
+    assert files["new.py"].pre_image("x = 1\n") is None
