@@ -8,7 +8,12 @@ version = "0.1.0"
 description = "Deterministic AST checks for bugs AI coding agents introduce in pull requests"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.9"]
+dependencies = [
+  "pydantic>=2.9",
+  # only used to locate statements in files CPython's ast rejects (recovery.py)
+  "tree-sitter>=0.23",
+  "tree-sitter-python>=0.23",
+]
 classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
