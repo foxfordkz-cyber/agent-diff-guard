@@ -15,7 +15,7 @@ from conftest import ROOT, Repo, git
 pytest.importorskip("mcp")
 
 from mcp import Client
-from mcp_types import CallToolResult
+from mcp.types import CallToolResult
 
 from agent_diff_guard import mcp_server
 from agent_diff_guard.models import AuditReport, RuleId
