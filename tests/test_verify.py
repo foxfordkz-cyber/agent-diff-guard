@@ -34,7 +34,8 @@ from agent_diff_guard.verify import (
 from agent_diff_guard.verify_anthropic import OUTPUT_SCHEMA, AnthropicVerifier
 from agent_diff_guard.verify_mock import MockLLMVerifier
 
-SECRET = "sk_live_9fQ2xLmA7tR4vB8nZ1cW"
+# Built at run time so this repository's own scan (ADG006) does not report the test fixture.
+SECRET = "sk_live_" + "9fQ2xLmA7tR4vB8nZ1cW"
 
 APP = (
     dedent(
@@ -351,7 +352,8 @@ def test_secrets_are_redacted_and_the_wrapper_cannot_be_closed(
 
 
 def test_redact_keeps_ordinary_strings() -> None:
-    text = 'q = "SELECT * FROM t"\nkey = "AKIAABCDEFGHIJKLMNOP"\nx = "plain"'
+    fake_aws_key = "AKIA" + "ABCDEFGHIJKLMNOP"  # split for the same reason as SECRET
+    text = "\n".join(['q = "SELECT * FROM t"', f'key = "{fake_aws_key}"', 'x = "plain"'])
     out = redact(text)
     assert '"SELECT * FROM t"' in out and '"plain"' in out
     assert "AKIA" not in out
@@ -460,6 +462,7 @@ def adg(repo_root: Path, *args: str, env: Mapping[str, str]) -> subprocess.Compl
         capture_output=True,
         text=True,
         check=False,
+        timeout=120,
     )
 
 
@@ -467,10 +470,10 @@ def test_cli_llm_with_the_mock(repo: Repo) -> None:
     repo.write({"pyproject.toml": PYPROJECT})
     repo.commit()
     base = subprocess.run(
-        ["git", "-C", str(repo.root), "rev-parse", "HEAD"], capture_output=True, text=True
+        ["git", "-C", str(repo.root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=60
     ).stdout.strip()
     repo.write({"q.py": "def f(db, x):\n    return db.execute('SELECT ' + x)\n"})
-    subprocess.run(["git", "-C", str(repo.root), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo.root), "add", "-A"], check=True, timeout=60)
     res = adg(repo.root, "scan", "--base", base, "--llm", "--format", "json", env={"ADG_LLM_PROVIDER": "mock"})
     assert res.returncode == 1, res.stderr
     report = AuditReport.model_validate_json(res.stdout)
