@@ -30,6 +30,9 @@ findings: 6, files scanned: 1, gate: FAIL (fail-on: high)
 
 ## What works now
 
+Each rule has a page in [docs/rules/](docs/rules/) with a real incident it relates to, bad and
+good code, and what it misses. SARIF results link to that page (`helpUri`).
+
 | ID | Rule | Reports | Does not report |
 |---|---|---|---|
 | ADG001 | silent-exception-swallow | `except:`, `except Exception`/`BaseException` (or a tuple holding one) whose body is only `pass`, `...`, `continue` or `break`; `contextlib.suppress(Exception)` with import aliases resolved. High for bare/`BaseException`, else medium. | Narrow types (`except KeyError: pass`); handlers that log, re-raise, return, assign or call anything. |
