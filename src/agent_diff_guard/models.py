@@ -1,0 +1,142 @@
+"""The finding contract (Pydantic v2). The CLI's JSON output and the SARIF output are both
+rendered from :class:`AuditReport`."""
+
+from __future__ import annotations
+
+import hashlib
+from enum import StrEnum
+from typing import Annotated, Final, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+SCHEMA_VERSION: Final = "1.0"
+
+
+class Severity(StrEnum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+    INFO = "info"
+
+    @property
+    def rank(self) -> int:
+        """info=0 … critical=4, so severities compare with plain integers."""
+        return list(Severity)[::-1].index(self)
+
+
+class RuleId(StrEnum):
+    """Rules built in pass 1. ADG005, ADG007, ADG008, ADG009, ADG011 and ADG012 are specified in
+    ARCHITECTURE_SPEC.md but not implemented yet."""
+
+    SILENT_EXCEPTION = "ADG001"
+    BLOCKING_IO_IN_ASYNC = "ADG002"
+    UNRESOLVABLE_IMPORT = "ADG003"
+    SQL_INJECTION = "ADG004"
+    HARDCODED_SECRET = "ADG006"  # noqa: S105 - a rule id, not a password
+    UNSAFE_DESERIALIZATION = "ADG010"
+
+
+def _no_traversal(p: str) -> str:
+    # pydantic-core regexes are Rust regexes (no look-around), so '..' is checked here.
+    # Backslashes are rejected, not converted: diff_parser normalises paths before they get here.
+    if ".." in p.split("/") or "\\" in p:
+        raise ValueError("path must be repository-relative POSIX without '..' segments")
+    return p
+
+
+RelPath = Annotated[
+    str,
+    Field(min_length=1, max_length=4096, pattern=r"^[^/\x00][^\x00]*$"),
+    AfterValidator(_no_traversal),
+]
+Line = Annotated[int, Field(ge=1, description="1-based line in the post-image")]
+Column = Annotated[int, Field(ge=1, description="1-based column in Unicode code points")]
+
+
+class SourceSpan(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: RelPath
+    start_line: Line
+    end_line: Line
+    start_column: Column | None = None
+    end_column: Column | None = None
+    snippet: Annotated[str, Field(max_length=2000)] | None = None
+
+    @model_validator(mode="after")
+    def _ordered(self) -> SourceSpan:
+        if self.end_line < self.start_line:
+            raise ValueError("end_line must be >= start_line")
+        if (
+            self.end_line == self.start_line
+            and self.start_column is not None
+            and self.end_column is not None
+            and self.end_column < self.start_column
+        ):
+            raise ValueError("end_column must be >= start_column on a single-line span")
+        return self
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rule_id: RuleId
+    rule_name: Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")]
+    severity: Severity
+    confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    message: Annotated[str, Field(min_length=1, max_length=1000)]
+    location: SourceSpan
+    fingerprint: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
+    @staticmethod
+    def make_fingerprint(rule_id: str, path: str, line_text: str, occurrence: int) -> str:
+        """Stable across line shifts: hashes the whitespace-normalised source line, not its number."""
+        key = "\x1f".join((rule_id, path, " ".join(line_text.split()), str(occurrence)))
+        return hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+class ParseIssue(BaseModel):
+    """A changed file that could not be analysed (syntax error, missing post-image)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: RelPath
+    line: Line | None = None
+    message: Annotated[str, Field(min_length=1, max_length=1000)]
+
+
+class ToolInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: Literal["agent-diff-guard"] = "agent-diff-guard"
+    version: str
+
+
+Gate = Literal["pass", "warn", "fail"]
+
+
+def expected_gate(findings: list[Finding], parse_issues: list[ParseIssue], fail_on: Severity) -> Gate:
+    if any(f.severity.rank >= fail_on.rank for f in findings):
+        return "fail"
+    return "warn" if findings or parse_issues else "pass"
+
+
+class AuditReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["1.0"] = SCHEMA_VERSION
+    tool: ToolInfo
+    files_scanned: list[RelPath]
+    findings: list[Finding]
+    parse_issues: list[ParseIssue] = Field(default_factory=list)
+    fail_on: Severity = Severity.HIGH
+    gate: Gate
+
+    @model_validator(mode="after")
+    def _gate_consistent(self) -> AuditReport:
+        """A report cannot claim ``pass`` while it holds a blocking finding."""
+        expected = expected_gate(self.findings, self.parse_issues, self.fail_on)
+        if self.gate != expected:
+            raise ValueError(f"gate={self.gate!r} inconsistent with findings (expected {expected!r})")
+        return self
