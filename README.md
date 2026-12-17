@@ -171,8 +171,22 @@ same author as the rules, with the rules in mind, so a perfect score here says t
 the spec says on 25 small synthetic PRs, nothing about real-world precision. The tests in
 `tests/test_detectors.py` include, for each rule added in pass 2, a case the rule is known to miss,
 marked `xfail(strict=True)` (a timeout parameter defaulting to `None`, a URL stored by one handler
-and fetched by another, a system message added with `.append()`, …). A held-out set of real agent
-PRs is the next thing the numbers need.
+and fetched by another, a system message added with `.append()`, …).
+
+### Accuracy on real agent PRs
+
+The only accuracy figure for this project comes from [`evals/real/`](evals/real/): 20 public PRs
+written by Copilot, Devin, Claude Code, Cursor and Codex, chosen by a rule fixed in advance, every
+added line read and labelled by hand.
+
+- adg reported 1 finding in 3,060 added Python lines, and it matched its rule's documented pattern:
+  precision 1 of 1 (95% interval 0.21 to 1.00).
+- Recall is 1 of 1 counting only the misses the labeller was sure of, and 1 of 9 counting 8
+  uncertain ones (95% interval 0.02 to 0.44).
+- 10 of the 12 rules had nothing to find in this sample.
+
+With one finding the sample cannot tell a good detector from a lucky one. Labels, SHAs, the
+selection rule and a script that re-runs the scan are in [`evals/real/`](evals/real/README.md).
 
 One check outside the eval set: `adg scan --base main` on this repository's own branches. On the
 pass-1 branch it found a false-positive class the 25 cases did not have (`from conftest import ...`
