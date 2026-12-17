@@ -20,6 +20,7 @@ from typing import TypeGuard
 from agent_diff_guard.frameworks import Function, module_bindings, request_handlers
 from agent_diff_guard.models import RuleId, Severity
 from agent_diff_guard.project import ProjectContext
+from agent_diff_guard.taint import Taint
 
 Located = ast.expr | ast.stmt | ast.ExceptHandler  # nodes that carry line and column info
 
@@ -352,6 +353,210 @@ def sql_injection(m: Module) -> Iterator[Hit]:
                     f"SQL built from non-constant {shown}: pass values as bound parameters "
                     "(origin not traced in this version).",
                 )
+
+
+# --------------------------------------------------------------------------- ADG005
+
+URL_FUNCTIONS = {"urllib.request.urlopen", "urllib.request.Request"}
+URL_VERBS = NETWORK_VERBS | {"stream", "ws_connect", "urlopen"}
+METHOD_FIRST = {"request", "stream", "urlopen"}  # `client.request("GET", url)`
+AUTHORITY = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#@\s]+[/?#]")
+HOST_PARSERS = {"urllib.parse.urlsplit", "urllib.parse.urlparse", "httpx.URL"}
+HOST_ATTRS = {"hostname", "host", "netloc"}
+COLLECTIONS = {"set", "frozenset", "tuple", "list", "builtins.set", "builtins.frozenset"}
+
+
+def _url_arg(name: str, call: ast.Call) -> ast.expr | None:
+    owner, _, verb = name.rpartition(".")
+    if name in URL_FUNCTIONS:
+        index = 0
+    elif (
+        owner
+        in {"requests", "httpx"}
+        | REQUESTS_SESSIONS
+        | HTTPX_CLIENTS
+        | {
+            "aiohttp.ClientSession",
+            "urllib3.PoolManager",
+        }
+        and verb in URL_VERBS
+    ):
+        index = 1 if verb in METHOD_FIRST else 0
+    else:
+        return None
+    url = _kwarg(call, "url")
+    return url if url is not None else (call.args[index] if len(call.args) > index else None)
+
+
+def _module_str(m: Module, name: str) -> str | None:
+    if name not in m.constants:
+        return None
+    for stmt in m.tree.body:
+        if isinstance(stmt, ast.Assign) and any(_is_name(t, name) for t in stmt.targets):
+            return _str_value(stmt.value)
+    return None
+
+
+def _constant_prefix(m: Module, expr: ast.expr) -> str:
+    """The literal text a URL starts with, through f-strings, `+` and module string constants."""
+    parts: list[ast.expr] = []
+
+    def flatten(e: ast.expr) -> None:
+        if isinstance(e, ast.JoinedStr):
+            parts.extend(v.value if isinstance(v, ast.FormattedValue) else v for v in e.values)
+        elif isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+            flatten(e.left)
+            flatten(e.right)
+        else:
+            parts.append(e)
+
+    flatten(expr)
+    prefix = ""
+    for part in parts:
+        text = _str_value(part) if _is_str(part) else _module_str(m, part.id) if isinstance(part, ast.Name) else None
+        if text is None:
+            break
+        prefix += text
+    return prefix
+
+
+def _base_url_clients(m: Module, fn: Function) -> set[str]:
+    """Names bound to a client constructed with a constant `base_url=`."""
+    out = set()
+    for node in [*m.tree.body, *_nodes(fn.body)]:
+        pairs: list[tuple[ast.expr, ast.expr]] = []
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            pairs = [(node.targets[0], node.value)]
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            pairs = [(i.optional_vars, i.context_expr) for i in node.items if i.optional_vars is not None]
+        for target, value in pairs:
+            base = _kwarg(value, "base_url") if isinstance(value, ast.Call) else None
+            if isinstance(target, ast.Name) and base is not None and _constant_prefix(m, base):
+                out.add(target.id)
+    return out
+
+
+def _host_pinned(m: Module, fn: Function, call: ast.Call, url: ast.expr) -> bool:
+    prefix = _constant_prefix(m, url)
+    if AUTHORITY.match(prefix):
+        return True
+    root = _chain(call.func)[0]
+    return prefix.startswith("/") and isinstance(root, ast.Name) and root.id in _base_url_clients(m, fn)
+
+
+def _host_of(m: Module, expr: ast.expr, hosts: dict[str, str]) -> str | None:
+    """`urlsplit(u).hostname` -> 'u', also through a name bound to it."""
+    if isinstance(expr, ast.Name):
+        return hosts.get(expr.id)
+    if (
+        isinstance(expr, ast.Attribute)
+        and expr.attr in HOST_ATTRS
+        and isinstance(expr.value, ast.Call)
+        and m.qualname(expr.value.func) in HOST_PARSERS
+        and expr.value.args
+        and isinstance(expr.value.args[0], ast.Name)
+    ):
+        return expr.value.args[0].id
+    return None
+
+
+def _allowlists(m: Module) -> set[str]:
+    """Module-level names bound to a literal collection: the allowed hosts."""
+    out = set()
+    for stmt in m.tree.body:
+        value = stmt.value if isinstance(stmt, ast.Assign | ast.AnnAssign) else None
+        literal = isinstance(value, ast.Set | ast.List | ast.Tuple) or (
+            isinstance(value, ast.Call) and m.qualname(value.func) in COLLECTIONS
+        )
+        targets = (
+            stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(stmt, ast.AnnAssign) else []
+        )
+        out |= {t.id for t in targets if isinstance(t, ast.Name) and literal}
+    return out
+
+
+def _host_checked(m: Module, fn: Function, sink: ast.Call) -> set[str]:
+    """URL names whose host is compared with an allowlist on every path to `sink`."""
+    body = list(_nodes(fn.body))
+    hosts = {
+        n.targets[0].id: url
+        for n in body
+        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and (url := _host_of(m, n.value, {}))
+    }
+    allowed = _allowlists(m)
+    out = set()
+    for stmt in (n for n in body if isinstance(n, ast.If)):
+        test, negated = stmt.test, False
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            test, negated = test.operand, True
+        if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.In | ast.NotIn)):
+            continue
+        listed = test.comparators[0]
+        url = _host_of(m, test.left, hosts)
+        if url is None or not (isinstance(listed, ast.Name) and listed.id in allowed):
+            continue
+        negated ^= isinstance(test.ops[0], ast.NotIn)
+        inside = stmt.body[0].lineno <= sink.lineno <= (stmt.body[-1].end_lineno or 0)
+        exits = any(stmt is s for s in fn.body) and stmt.lineno < sink.lineno and _leaves(stmt.body)
+        if (inside and not negated) or (exits and negated):
+            out.add(url)
+    return out
+
+
+def _is_true(expr: ast.expr | None) -> bool:
+    return isinstance(expr, ast.Constant) and expr.value is True
+
+
+def _leaves(stmts: list[ast.stmt]) -> bool:
+    return any(isinstance(n, ast.Raise | ast.Return) for n in _nodes(stmts))
+
+
+def _returned(fn: Function, call: ast.Call) -> bool:
+    """The call's result, or a name bound to it, reaches a `return`."""
+    holders = {
+        t.id
+        for n in _nodes(fn.body)
+        if isinstance(n, ast.Assign) and any(c is call for c in ast.walk(n.value))
+        for t in n.targets
+        if isinstance(t, ast.Name)
+    }
+    for ret in (n.value for n in _nodes(fn.body) if isinstance(n, ast.Return) and n.value is not None):
+        if any(c is call for c in ast.walk(ret)) or _names(ret) & holders:
+            return True
+    return False
+
+
+def ssrf_unvalidated_url(m: Module) -> Iterator[Hit]:
+    handlers = {id(f) for f in request_handlers(m)}
+    for fn in ast.walk(m.tree):
+        if not isinstance(fn, Function):
+            continue
+        body = list(_nodes(fn.body))
+        clients = _clients(m, fn)
+        taint: Taint | None = None
+        for call in (n for n in body if isinstance(n, ast.Call)):
+            name = _callee(m, call, clients)
+            url = _url_arg(name, call) if name else None
+            if url is None:
+                continue
+            taint = taint or Taint(m, fn, id(fn) in handlers, body)
+            if not taint.tainted(url) or _host_pinned(m, fn, call, url):
+                continue
+            if isinstance(url, ast.Name) and url.id in _host_checked(m, fn, call):
+                continue
+            notes = []
+            if any(_is_true(_kwarg(call, k)) for k in ("follow_redirects", "allow_redirects")):
+                notes.append(" Redirects are enabled, so even an allowed host can forward the request elsewhere.")
+            if _returned(fn, call):
+                notes.append(" The response goes back to the caller (full-read SSRF).")
+            yield Hit(
+                RuleId.SSRF,
+                call,
+                Severity.HIGH,
+                0.75,
+                f"`{name}` fetches `{ast.unparse(url)[:60]}`, which comes from the request, without checking "
+                "the host against an allowlist: a caller can point the server at internal addresses." + "".join(notes),
+            )
 
 
 # --------------------------------------------------------------------------- ADG006
@@ -1285,6 +1490,7 @@ DETECTORS: tuple[Callable[[Module], Iterator[Hit]], ...] = (
     blocking_io_in_async,
     unresolvable_import,
     sql_injection,
+    ssrf_unvalidated_url,
     hardcoded_secret,
     orm_query_in_loop,
     unbounded_external_call,

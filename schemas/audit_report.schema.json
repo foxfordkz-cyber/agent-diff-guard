@@ -87,12 +87,13 @@
       "type": "object"
     },
     "RuleId": {
-      "description": "Rules built so far. ADG005 and ADG012 are specified in ARCHITECTURE_SPEC.md but not\nimplemented yet.",
+      "description": "Rules built so far. ADG012 is specified in ARCHITECTURE_SPEC.md but not implemented yet.",
       "enum": [
         "ADG001",
         "ADG002",
         "ADG003",
         "ADG004",
+        "ADG005",
         "ADG006",
         "ADG007",
         "ADG008",

@@ -212,6 +212,121 @@ def test_adg004_augmented_assignment_is_missed(scan_change: ScanChange) -> None:
     assert hits(report) == []
 
 
+def test_adg005_request_input_reaches_an_http_client(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "proxy.py": src("""
+        import httpx
+        import requests
+        from fastapi import FastAPI, Request
+        from flask import Flask, request
+        from pydantic import HttpUrl
+
+        api = FastAPI()
+        web = Flask(__name__)
+        client = httpx.Client()
+
+        @api.post("/fetch")
+        def fetch(url: HttpUrl) -> str:
+            return client.get(str(url), follow_redirects=True).text
+
+        @api.post("/proxy")
+        async def proxy(req: Request) -> int:
+            body = await req.json()
+            target = f"{body['scheme']}://{body['host']}/status"
+            return httpx.get(target).status_code
+
+        @web.get("/img")
+        def img() -> bytes:
+            parts = [request.args["host"], "logo.png"]
+            return requests.get("/".join(parts), timeout=5).content
+    """)
+        }
+    )
+    found = [f for f in report.findings if f.rule_id.value == "ADG005"]
+    assert sorted((f.location.start_line, f.severity) for f in found) == [
+        (13, Severity.HIGH),  # HttpUrl is a format check, not an allowlist
+        (19, Severity.HIGH),
+        (24, Severity.HIGH),
+    ]
+    first = min(found, key=lambda f: f.location.start_line)
+    assert "Redirects are enabled" in first.message
+    assert "full-read" in first.message
+
+
+def test_adg005_pinned_hosts_allowlists_and_non_inputs_are_not_reported(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "fetch.py": src("""
+        from urllib.parse import urlsplit
+
+        import httpx
+        import requests
+        from fastapi import Depends, FastAPI
+
+        app = FastAPI()
+        ALLOWED_HOSTS = {"images.example.com", "cdn.example.com"}
+        API = "https://api.example.com"
+        internal = httpx.Client(base_url=API)
+
+        def settings_url() -> str:
+            return "https://config.example.com"
+
+        @app.get("/a")
+        def a(url: str) -> bytes:
+            if urlsplit(url).hostname not in ALLOWED_HOSTS:
+                raise ValueError("host not allowed")
+            return requests.get(url, timeout=5).content
+
+        @app.get("/b")
+        def b(item_id: str, page: int) -> object:
+            internal.get(f"/items/{item_id}")
+            requests.get(f"{API}/items/{item_id}?page={page}", timeout=5)
+            return requests.get(f"https://api.example.com/v2/{item_id}", timeout=5).json()
+
+        @app.get("/c")
+        def c(cfg: str = Depends(settings_url)) -> int:
+            return requests.get(cfg, timeout=5).status_code
+
+        @app.get("/d")
+        def d(url: str) -> int:
+            host = urlsplit(url).hostname
+            if host in ALLOWED_HOSTS:
+                return requests.get(url, timeout=5).status_code
+            return 0
+
+        def not_a_handler(url: str) -> int:
+            return requests.get(url, timeout=5).status_code
+    """)
+        }
+    )
+    assert [f for f in report.findings if f.rule_id.value == "ADG005"] == []
+
+
+@pytest.mark.xfail(strict=True, reason="intra-procedural: a URL stored by one handler and used by another is missed")
+def test_adg005_url_stored_in_module_state_is_missed(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "hooks.py": src("""
+        import requests
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        TARGETS: dict[str, str] = {}
+
+        @app.post("/hooks/{name}")
+        def register(name: str, url: str) -> None:
+            TARGETS[name] = url
+
+        @app.post("/hooks/{name}/ping")
+        def ping(name: str) -> int:
+            return requests.get(TARGETS[name], timeout=5).status_code
+    """)
+        }
+    )
+    assert [f.location.start_line for f in report.findings if f.rule_id.value == "ADG005"] == [13]
+
+
 def test_adg006_secrets_redacted_and_placeholders_ignored(scan_change: ScanChange) -> None:
     secret = "h7Kp2Qm9Lx4Rt8Zv1Wn6By3Cs5Jd0Fg"
     report = scan_change(

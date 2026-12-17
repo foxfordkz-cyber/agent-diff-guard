@@ -71,6 +71,16 @@ RULES: dict[RuleId, RuleMeta] = {
             security_severity="9.1",
         ),
         RuleMeta(
+            id=RuleId.SSRF,
+            name="ssrf-unvalidated-url",
+            title="Untrusted URL reaches an HTTP client without destination validation",
+            default_severity=Severity.HIGH,
+            security=True,
+            cwe=("CWE-918",),
+            precision="medium",
+            security_severity="8.6",
+        ),
+        RuleMeta(
             id=RuleId.HARDCODED_SECRET,
             name="hardcoded-secret",
             title="Credential committed in source",

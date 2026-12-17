@@ -57,7 +57,7 @@ def test_eval_set_scores_and_no_false_positive_on_clean_cases() -> None:
     assert all(c.parse_issues_ok for c in result.cases)
     # Regression guard on the current numbers; update deliberately when rules change.
     # The one FP is ADG008 on c24's `subprocess.run` without a timeout, which the case does not label.
-    assert (sum(result.tp.values()), sum(result.fp.values()), sum(result.fn.values())) == (42, 1, 0)
+    assert (sum(result.tp.values()), sum(result.fp.values()), sum(result.fn.values())) == (44, 1, 0)
 
 
 def test_dataset_is_up_to_date_with_its_builder() -> None:
