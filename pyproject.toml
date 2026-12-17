@@ -16,7 +16,9 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
+# The LLM verifier's Claude adapter. The verifier itself, and its mock, need nothing extra.
+llm = ["anthropic>=2.22,<3"]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11", "anthropic>=2.22,<3"]
 
 [project.scripts]
 adg = "agent_diff_guard.cli:main"
