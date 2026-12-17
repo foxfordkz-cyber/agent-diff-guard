@@ -875,7 +875,8 @@ def test_syntax_error_is_a_parse_issue_and_other_files_still_scan(scan_change: S
     report = scan_change({"broken.py": "def f(:\n", "ok.py": "import pickle\npickle.loads(b'')\n"})
     assert [p.path for p in report.parse_issues] == ["broken.py"]
     assert hits(report) == [("ADG010", 2)]
-    assert report.files_scanned == ["ok.py"]
+    # tree-sitter recovery skips line 1 and checks the rest, so the broken file counts as scanned
+    assert report.files_scanned == ["broken.py", "ok.py"]
 
 
 def test_columns_are_code_points_not_bytes(scan_change: ScanChange) -> None:

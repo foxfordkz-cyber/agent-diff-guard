@@ -1,0 +1,83 @@
+name: agent-diff-guard
+description: Check the lines a pull request adds for bugs AI coding agents tend to write, and upload SARIF to code scanning.
+author: foxfordkz-cyber
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  base:
+    description: Ref or SHA to diff against (merge-base with HEAD). Defaults to the pull request's base SHA.
+    required: false
+    default: ${{ github.event.pull_request.base.sha }}
+  fail-on:
+    description: Fail the step on a finding at or above this severity (critical, high, medium, low).
+    required: false
+    default: high
+  upload-sarif:
+    description: Upload the SARIF file to GitHub code scanning (needs `security-events write`).
+    required: false
+    default: "true"
+  category:
+    description: Code scanning category for the upload.
+    required: false
+    default: agent-diff-guard
+  sarif-file:
+    description: Where to write the SARIF file. Defaults to agent-diff-guard.sarif in the runner's temp directory.
+    required: false
+    default: ""
+  python-version:
+    description: Python used to run the scanner (3.11 or newer).
+    required: false
+    default: "3.13"
+
+outputs:
+  exit-code:
+    description: "`adg scan` exit code: 0 no finding at or above fail-on, 1 at least one."
+    value: ${{ steps.scan.outputs.exit-code }}
+  sarif-file:
+    description: Path of the SARIF file.
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install agent-diff-guard from this action's ref
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        VENV: ${{ runner.temp }}/agent-diff-guard-venv
+      run: |
+        python -m venv "$VENV"
+        if [ -x "$VENV/bin/python" ]; then bin="$VENV/bin"; else bin="$VENV/Scripts"; fi
+        "$bin/python" -m pip install --quiet --disable-pip-version-check "$ACTION_PATH"
+        echo "$bin" >> "$GITHUB_PATH"
+
+    - name: Scan the pull request diff
+      id: scan
+      shell: bash
+      env:
+        ADG_BASE: ${{ inputs.base }}
+        ADG_FAIL_ON: ${{ inputs.fail-on }}
+        ADG_SARIF: ${{ inputs.sarif-file }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/action-scan.sh"
+
+    - name: Upload SARIF
+      if: ${{ always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif-file != '' }}
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: ${{ inputs.category }}
+
+    - name: Apply the gate
+      if: ${{ steps.scan.outputs.exit-code == '1' }}
+      shell: bash
+      env:
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        echo "::error::agent-diff-guard: at least one finding at or above '$FAIL_ON'."
+        exit 1
