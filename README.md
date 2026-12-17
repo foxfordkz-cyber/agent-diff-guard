@@ -70,30 +70,43 @@ adg scan --base origin/main --fail-on medium --format json
 Exit codes: `0` no finding at or above `--fail-on`, `1` at least one, `2` bad input (unparseable
 diff, unknown ref). `--base` uses `git diff --merge-base`, so untracked files are not included.
 
-In GitHub Actions (no packaged action yet; this calls the CLI):
+### GitHub Action
 
 ```yaml
+name: agent-diff-guard
+on: pull_request
 permissions:
   contents: read
-  security-events: write
+  security-events: write   # SARIF upload to code scanning
 jobs:
   adg:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - run: pip install "git+https://github.com/foxfordkz-cyber/agent-diff-guard"
-      - run: adg scan --base origin/${{ github.base_ref }} --format sarif --output adg.sarif
-      - if: always()
-        uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: adg.sarif
-          category: agent-diff-guard
+          fetch-depth: 0   # the scan diffs against merge-base(base, HEAD)
+      - uses: foxfordkz-cyber/agent-diff-guard@main
 ```
+
+`@main` is the only ref that exists today; once a release is tagged, pin that tag or its commit
+SHA instead. The action installs the scanner from its own ref into a separate virtualenv, runs
+`adg scan --base <pull request base SHA>`, uploads the SARIF file to code scanning, and then fails
+the step if there is a finding at or above `fail-on`. The upload happens before the gate, so the
+alerts are visible on a failing run.
+
+| Input | Default | |
+|---|---|---|
+| `base` | the pull request's base SHA | ref or SHA to diff against; required outside `pull_request` |
+| `fail-on` | `high` | `critical`, `high`, `medium` or `low` |
+| `upload-sarif` | `true` | set `false` for fork pull requests, whose token cannot write alerts |
+| `category` | `agent-diff-guard` | code scanning category |
+| `sarif-file` | `$RUNNER_TEMP/agent-diff-guard.sarif` | |
+| `python-version` | `3.13` | set up with `actions/setup-python`, which also changes the job's default Python |
+
+Outputs: `exit-code` (`0` or `1`, as the CLI) and `sarif-file`. A shallow checkout without the
+merge base stops the step with an error that asks for `fetch-depth: 0`.
+[`.github/workflows/adg.yml`](.github/workflows/adg.yml) runs this action (`uses: ./`) on this
+repository's own pull requests.
 
 ## Evaluation
 
@@ -146,7 +159,7 @@ None of this exists in the code yet; it is designed in [ARCHITECTURE_SPEC.md](AR
 - PyPI existence check for ADG003 (to separate "not declared" from "does not exist").
 - MCP server (`mcp>=2.3,<3`) so an agent can audit its own diff before opening a PR.
 - Budgeted LLM verifier that can confirm or downgrade, never add, findings.
-- A packaged GitHub Action and a PyPI release.
+- A PyPI release.
 
 ## Development
 
