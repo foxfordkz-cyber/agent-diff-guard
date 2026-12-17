@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import ast
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
-from agent_diff_guard import __version__
+from agent_diff_guard import __version__, recovery
 from agent_diff_guard.detectors import DETECTORS, Hit, Module
 from agent_diff_guard.diff_parser import parse_unified_diff
 from agent_diff_guard.models import (
@@ -94,6 +93,20 @@ class DirSource:
         return _modules_next_to(path, found)
 
 
+RECOVERED_PENALTY = 0.15
+
+
+def _ranges(lines: frozenset[int]) -> str:
+    """{3, 4, 5, 9} -> 'lines 3-5, 9'."""
+    out: list[str] = []
+    for n in sorted(lines):
+        if out and out[-1].split("-")[-1] == str(n - 1):
+            out[-1] = f"{out[-1].split('-')[0]}-{n}"
+        else:
+            out.append(str(n))
+    return ("line " if len(lines) == 1 else "lines ") + ", ".join(out)
+
+
 def _column(line: str, byte_offset: int) -> int:
     """ast columns are UTF-8 byte offsets; SARIF and our model use 1-based code points."""
     return len(line.encode()[:byte_offset].decode(errors="ignore")) + 1
@@ -143,10 +156,21 @@ def scan(diff_text: str, source: FileSource, *, fail_on: Severity = Severity.HIG
             issues.append(ParseIssue(path=fd.path, message="post-image not found"))
             continue
         try:
-            tree = ast.parse(text, filename=fd.path)
+            tree, recovered = recovery.parse(text, filename=fd.path)
         except SyntaxError as exc:
             issues.append(ParseIssue(path=fd.path, line=exc.lineno or None, message=f"syntax error: {exc.msg}"))
             continue
+        replaced: frozenset[int] = frozenset()
+        if recovered is not None:
+            replaced = recovered.replaced
+            issues.append(
+                ParseIssue(
+                    path=fd.path,
+                    line=recovered.error_line or None,
+                    message=f"syntax error: {recovered.error_msg}; {len(replaced)} line(s) skipped "
+                    f"({_ranges(replaced)}), the rest of the file was checked",
+                )
+            )
         scanned.append(fd.path)
         module = Module.build(fd.path, tree, project, source.sibling_modules(fd.path))
         lines = text.splitlines()
@@ -157,7 +181,12 @@ def scan(diff_text: str, source: FileSource, *, fail_on: Severity = Severity.HIG
                 end = hit.node.end_lineno or start
                 if not any(n in added for n in range(start, end + 1)):
                     continue  # the diff did not touch this code
+                if replaced and any(n in replaced for n in range(start, end + 1)):
+                    continue  # the node holds replaced lines, so it may not mean what the author wrote
                 finding, text_line = _to_finding(hit, fd.path, lines)
+                if replaced:  # ARCHITECTURE_SPEC.md section 2: -0.15 on a recovered parse
+                    conf = max(0.0, round(finding.confidence - RECOVERED_PENALTY, 2))
+                    finding = finding.model_copy(update={"confidence": conf})
                 key = (finding.rule_id.value, fd.path, start)
                 if key not in found or found[key][0].severity.rank < finding.severity.rank:
                     found[key] = (finding, text_line)

@@ -41,7 +41,16 @@ Shared behaviour:
 - **Robust input.** `git diff` with renames, deletions, binary files, mode-only changes, quoted
   and non-ASCII paths, `\ No newline at end of file`, plain `diff -u`, CRLF input and Windows `\`
   separators. A hunk whose line count does not match its header is an error (exit 2), never a guess.
-- **Syntax errors** in one file become a `parse_issues` entry; the other files are still checked.
+- **Syntax errors** do not blind the whole file. When CPython's `ast` rejects a file (a
+  half-written line, a missing colon, syntax newer than the running Python), the lines it reports
+  are replaced with neutral code that keeps the line numbers and block structure, and the rest is
+  parsed again. tree-sitter-python is used only to find where the broken statement ends and what a
+  broken `def`/`class` header is called; the rules still run on `ast`. The file gets a
+  `parse_issues` entry naming the skipped lines, findings in it lose 0.15 confidence, and a
+  finding whose code includes a skipped line is dropped. A file that `ast` parses never goes
+  through this path (tested on every eval post-image and this repository's sources). After an
+  unterminated triple-quoted string nothing below it is checked. If a file still cannot be parsed,
+  it is a `parse_issues` entry and the other files are still checked.
 - **Output**: text, JSON (`AuditReport`, a Pydantic v2 model; schema in
   [`schemas/audit_report.schema.json`](schemas/audit_report.schema.json)) or SARIF 2.1.0 for GitHub
   code scanning, with CWE tags, `security-severity`, 1-based code-point columns and a
@@ -142,7 +151,6 @@ None of this exists in the code yet; it is designed in [ARCHITECTURE_SPEC.md](AR
   prompt-injection sink.
 - Intra-procedural request taint (so ADG004/ADG010 can tell "request parameter" from "unknown"),
   and a same-module call graph for ADG002.
-- tree-sitter fallback for files that do not parse.
 - PyPI existence check for ADG003 (to separate "not declared" from "does not exist").
 - MCP server (`mcp>=2.3,<3`) so an agent can audit its own diff before opening a PR.
 - Budgeted LLM verifier that can confirm or downgrade, never add, findings.
