@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
@@ -148,7 +149,11 @@ def scan(diff_text: str, source: FileSource, *, fail_on: Severity = Severity.HIG
             issues.append(ParseIssue(path=fd.path, line=exc.lineno or None, message=f"syntax error: {exc.msg}"))
             continue
         scanned.append(fd.path)
-        module = Module.build(fd.path, tree, project, source.sibling_modules(fd.path))
+        base = None
+        if (pre := fd.pre_image(text)) is not None:
+            with contextlib.suppress(SyntaxError, ValueError):
+                base = ast.parse(pre)
+        module = Module.build(fd.path, tree, project, source.sibling_modules(fd.path), base)
         lines = text.splitlines()
         added = fd.added_lines
         for detector in DETECTORS:

@@ -12,7 +12,10 @@ from agent_diff_guard.engine import MemorySource, scan
 from agent_diff_guard.models import AuditReport
 
 ROOT = Path(__file__).resolve().parent.parent
-PYPROJECT = '[project]\nname = "demo"\nversion = "0"\ndependencies = ["requests", "PyYAML", "sqlalchemy"]\n'
+PYPROJECT = (
+    '[project]\nname = "demo"\nversion = "0"\n'
+    'dependencies = ["requests", "PyYAML", "sqlalchemy", "fastapi", "flask", "django"]\n'
+)
 GIT_ENV = {
     **os.environ,
     "GIT_AUTHOR_NAME": "t",
