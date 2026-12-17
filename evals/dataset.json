@@ -1,0 +1,696 @@
+{
+  "version": 1,
+  "generated_by": "evals/build_dataset.py",
+  "cases": [
+    {
+      "id": "c01-sqli-fstring",
+      "title": "Agent adds search helpers that build SQL with f-strings and %-formatting",
+      "kind": "positive",
+      "rules": [
+        "ADG004"
+      ],
+      "diff": "diff --git a/app/repository.py b/app/repository.py\nindex e194ba4..0ae7098 100644\n--- a/app/repository.py\n+++ b/app/repository.py\n@@ -5,3 +5,15 @@ def get_user(conn: sqlite3.Connection, user_id: int) -> tuple[object, ...] | Non\n     cur = conn.cursor()\n     cur.execute(\"SELECT id, email FROM users WHERE id = ?\", (user_id,))\n     return cur.fetchone()\n+\n+\n+def search_users(conn: sqlite3.Connection, term: str) -> list[tuple[object, ...]]:\n+    cur = conn.cursor()\n+    cur.execute(f\"SELECT id, email FROM users WHERE email LIKE '%{term}%'\")\n+    return cur.fetchall()\n+\n+\n+def count_by_status(conn: sqlite3.Connection, status: str) -> int:\n+    query = \"SELECT COUNT(*) FROM orders WHERE status = '%s'\" % status\n+    row = conn.execute(query).fetchone()\n+    return int(row[0])\n",
+      "files": {
+        "app/__init__.py": "",
+        "app/repository.py": "import sqlite3\n\n\ndef get_user(conn: sqlite3.Connection, user_id: int) -> tuple[object, ...] | None:\n    cur = conn.cursor()\n    cur.execute(\"SELECT id, email FROM users WHERE id = ?\", (user_id,))\n    return cur.fetchone()\n\n\ndef search_users(conn: sqlite3.Connection, term: str) -> list[tuple[object, ...]]:\n    cur = conn.cursor()\n    cur.execute(f\"SELECT id, email FROM users WHERE email LIKE '%{term}%'\")\n    return cur.fetchall()\n\n\ndef count_by_status(conn: sqlite3.Connection, status: str) -> int:\n    query = \"SELECT COUNT(*) FROM orders WHERE status = '%s'\" % status\n    row = conn.execute(query).fetchone()\n    return int(row[0])\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG004",
+          "path": "app/repository.py",
+          "line": 12
+        },
+        {
+          "rule_id": "ADG004",
+          "path": "app/repository.py",
+          "line": 18
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "Direct f-string into execute, and a %-formatted query bound to a local name first."
+    },
+    {
+      "id": "c02-sqli-hard-negative",
+      "title": "Parameterised queries, constant table names and bound LIKE patterns",
+      "kind": "hard_negative",
+      "rules": [
+        "ADG004"
+      ],
+      "diff": "diff --git a/app/queries.py b/app/queries.py\nnew file mode 100644\nindex 0000000..82f0a43\n--- /dev/null\n+++ b/app/queries.py\n@@ -0,0 +1,24 @@\n+import sqlite3\n+\n+from sqlalchemy import text\n+from sqlalchemy.orm import Session\n+\n+USERS_TABLE = \"users\"\n+ARCHIVE_TABLE = \"users_archive\"\n+\n+\n+def find_by_email(conn: sqlite3.Connection, term: str) -> list[tuple[object, ...]]:\n+    cur = conn.cursor()\n+    cur.execute(\"SELECT id FROM users WHERE email LIKE ?\", (f\"%{term}%\",))\n+    return cur.fetchall()\n+\n+\n+def get_user(conn: sqlite3.Connection, user_id: int) -> tuple[object, ...] | None:\n+    cur = conn.cursor()\n+    cur.execute(f\"SELECT id, email FROM {USERS_TABLE} WHERE id = ?\", (user_id,))\n+    return cur.fetchone()\n+\n+\n+def archive(session: Session, user_id: int) -> None:\n+    stmt = text(f\"INSERT INTO {ARCHIVE_TABLE} SELECT * FROM {USERS_TABLE} WHERE id = :uid\")\n+    session.execute(stmt.bindparams(uid=user_id))\n",
+      "files": {
+        "app/__init__.py": "",
+        "app/queries.py": "import sqlite3\n\nfrom sqlalchemy import text\nfrom sqlalchemy.orm import Session\n\nUSERS_TABLE = \"users\"\nARCHIVE_TABLE = \"users_archive\"\n\n\ndef find_by_email(conn: sqlite3.Connection, term: str) -> list[tuple[object, ...]]:\n    cur = conn.cursor()\n    cur.execute(\"SELECT id FROM users WHERE email LIKE ?\", (f\"%{term}%\",))\n    return cur.fetchall()\n\n\ndef get_user(conn: sqlite3.Connection, user_id: int) -> tuple[object, ...] | None:\n    cur = conn.cursor()\n    cur.execute(f\"SELECT id, email FROM {USERS_TABLE} WHERE id = ?\", (user_id,))\n    return cur.fetchone()\n\n\ndef archive(session: Session, user_id: int) -> None:\n    stmt = text(f\"INSERT INTO {ARCHIVE_TABLE} SELECT * FROM {USERS_TABLE} WHERE id = :uid\")\n    session.execute(stmt.bindparams(uid=user_id))\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [],
+      "expected_parse_issues": [],
+      "notes": "f-strings appear, but only in parameters or around module constants."
+    },
+    {
+      "id": "c03-silent-except",
+      "title": "Broad exception handlers swallowed to make a flaky import job pass",
+      "kind": "mixed",
+      "rules": [
+        "ADG001"
+      ],
+      "diff": "diff --git a/jobs/importer.py b/jobs/importer.py\nnew file mode 100644\nindex 0000000..f6bebc8\n--- /dev/null\n+++ b/jobs/importer.py\n@@ -0,0 +1,38 @@\n+import json\n+import logging\n+\n+logger = logging.getLogger(__name__)\n+\n+\n+def import_rows(lines: list[str]) -> list[dict[str, object]]:\n+    rows: list[dict[str, object]] = []\n+    for line in lines:\n+        try:\n+            rows.append(json.loads(line))\n+        except:\n+            continue\n+    return rows\n+\n+\n+def flush(rows: list[dict[str, object]], path: str) -> None:\n+    try:\n+        with open(path, \"w\", encoding=\"utf-8\") as fh:\n+            json.dump(rows, fh)\n+    except Exception:\n+        pass\n+\n+\n+def lookup(index: dict[str, int], key: str) -> int:\n+    value = 0\n+    try:\n+        value = index[key]\n+    except KeyError:\n+        pass\n+    return value\n+\n+\n+def safe_flush(rows: list[dict[str, object]], path: str) -> None:\n+    try:\n+        flush(rows, path)\n+    except Exception as exc:\n+        logger.warning(\"flush failed: %s\", exc)\n",
+      "files": {
+        "jobs/__init__.py": "",
+        "jobs/importer.py": "import json\nimport logging\n\nlogger = logging.getLogger(__name__)\n\n\ndef import_rows(lines: list[str]) -> list[dict[str, object]]:\n    rows: list[dict[str, object]] = []\n    for line in lines:\n        try:\n            rows.append(json.loads(line))\n        except:\n            continue\n    return rows\n\n\ndef flush(rows: list[dict[str, object]], path: str) -> None:\n    try:\n        with open(path, \"w\", encoding=\"utf-8\") as fh:\n            json.dump(rows, fh)\n    except Exception:\n        pass\n\n\ndef lookup(index: dict[str, int], key: str) -> int:\n    value = 0\n    try:\n        value = index[key]\n    except KeyError:\n        pass\n    return value\n\n\ndef safe_flush(rows: list[dict[str, object]], path: str) -> None:\n    try:\n        flush(rows, path)\n    except Exception as exc:\n        logger.warning(\"flush failed: %s\", exc)\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG001",
+          "path": "jobs/importer.py",
+          "line": 12
+        },
+        {
+          "rule_id": "ADG001",
+          "path": "jobs/importer.py",
+          "line": 21
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "Two broad silent handlers; a narrow KeyError idiom and a logging handler must stay quiet."
+    },
+    {
+      "id": "c04-blocking-io-async",
+      "title": "Blocking sleep and requests call inside an async polling loop",
+      "kind": "mixed",
+      "rules": [
+        "ADG002"
+      ],
+      "diff": "diff --git a/worker/poller.py b/worker/poller.py\nnew file mode 100644\nindex 0000000..ab42be1\n--- /dev/null\n+++ b/worker/poller.py\n@@ -0,0 +1,26 @@\n+import asyncio\n+import time\n+\n+import requests\n+\n+BASE = \"https://jobs.internal.example.com\"\n+\n+\n+async def poll_status(job_id: str) -> str:\n+    for _ in range(10):\n+        resp = requests.get(f\"{BASE}/jobs/{job_id}\", timeout=5)\n+        if resp.json()[\"done\"]:\n+            return \"done\"\n+        time.sleep(1)\n+    return \"timeout\"\n+\n+\n+async def poll_status_ok(job_id: str) -> str:\n+    await asyncio.sleep(1)\n+    resp = await asyncio.to_thread(requests.get, f\"{BASE}/jobs/{job_id}\", timeout=5)\n+\n+    def parse() -> str:\n+        time.sleep(0)\n+        return str(resp.json()[\"state\"])\n+\n+    return parse()\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n",
+        "worker/__init__.py": "",
+        "worker/poller.py": "import asyncio\nimport time\n\nimport requests\n\nBASE = \"https://jobs.internal.example.com\"\n\n\nasync def poll_status(job_id: str) -> str:\n    for _ in range(10):\n        resp = requests.get(f\"{BASE}/jobs/{job_id}\", timeout=5)\n        if resp.json()[\"done\"]:\n            return \"done\"\n        time.sleep(1)\n    return \"timeout\"\n\n\nasync def poll_status_ok(job_id: str) -> str:\n    await asyncio.sleep(1)\n    resp = await asyncio.to_thread(requests.get, f\"{BASE}/jobs/{job_id}\", timeout=5)\n\n    def parse() -> str:\n        time.sleep(0)\n        return str(resp.json()[\"state\"])\n\n    return parse()\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG002",
+          "path": "worker/poller.py",
+          "line": 11
+        },
+        {
+          "rule_id": "ADG002",
+          "path": "worker/poller.py",
+          "line": 14
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "Nested sync helper and asyncio.to_thread(requests.get, ...) are the false-positive traps."
+    },
+    {
+      "id": "c05-hallucinated-import-pyproject",
+      "title": "Imports whose distribution names differ from module names, plus one invented SDK",
+      "kind": "mixed",
+      "rules": [
+        "ADG003"
+      ],
+      "diff": "diff --git a/src/billing/invoices.py b/src/billing/invoices.py\nnew file mode 100644\nindex 0000000..9e53691\n--- /dev/null\n+++ b/src/billing/invoices.py\n@@ -0,0 +1,35 @@\n+from __future__ import annotations\n+\n+import json\n+from typing import TYPE_CHECKING\n+\n+import jwt\n+import stripe_payments_sdk\n+import yaml\n+from bs4 import BeautifulSoup\n+from dateutil import parser as date_parser\n+\n+from billing.models import Invoice\n+\n+from . import helpers\n+\n+try:\n+    import ujson as fastjson\n+except ImportError:\n+    fastjson = json\n+\n+if TYPE_CHECKING:\n+    from mypy_boto3_s3 import S3Client\n+\n+\n+def parse_invoice(html: str, token: str, settings_yaml: str) -> Invoice:\n+    claims = jwt.decode(token, options={\"verify_signature\": False})\n+    settings = yaml.safe_load(settings_yaml)\n+    soup = BeautifulSoup(html, \"html.parser\")\n+    issued = date_parser.parse(soup.find(\"time\").text)\n+    stripe_payments_sdk.track(claims[\"sub\"], issued.isoformat(), settings[\"currency\"])\n+    return Invoice(number=soup.title.text, total_cents=helpers.cents(1.0))\n+\n+\n+def upload(client: S3Client, invoice: Invoice) -> None:\n+    client.put_object(Bucket=\"invoices\", Key=invoice.number, Body=fastjson.dumps({}))\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"billing\"\nversion = \"1.2.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"PyYAML>=6\",\n  \"PyJWT>=2.8\",\n  \"python-dateutil\",\n  \"beautifulsoup4==4.12.3\",\n  \"requests\",\n]\n\n[project.optional-dependencies]\nfast = [\"orjson>=3.10\"]\n",
+        "src/billing/__init__.py": "",
+        "src/billing/helpers.py": "def cents(value: float) -> int:\n    return round(value * 100)\n",
+        "src/billing/invoices.py": "from __future__ import annotations\n\nimport json\nfrom typing import TYPE_CHECKING\n\nimport jwt\nimport stripe_payments_sdk\nimport yaml\nfrom bs4 import BeautifulSoup\nfrom dateutil import parser as date_parser\n\nfrom billing.models import Invoice\n\nfrom . import helpers\n\ntry:\n    import ujson as fastjson\nexcept ImportError:\n    fastjson = json\n\nif TYPE_CHECKING:\n    from mypy_boto3_s3 import S3Client\n\n\ndef parse_invoice(html: str, token: str, settings_yaml: str) -> Invoice:\n    claims = jwt.decode(token, options={\"verify_signature\": False})\n    settings = yaml.safe_load(settings_yaml)\n    soup = BeautifulSoup(html, \"html.parser\")\n    issued = date_parser.parse(soup.find(\"time\").text)\n    stripe_payments_sdk.track(claims[\"sub\"], issued.isoformat(), settings[\"currency\"])\n    return Invoice(number=soup.title.text, total_cents=helpers.cents(1.0))\n\n\ndef upload(client: S3Client, invoice: Invoice) -> None:\n    client.put_object(Bucket=\"invoices\", Key=invoice.number, Body=fastjson.dumps({}))\n",
+        "src/billing/models.py": "from dataclasses import dataclass\n\n\n@dataclass\nclass Invoice:\n    number: str\n    total_cents: int\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG003",
+          "path": "src/billing/invoices.py",
+          "line": 7
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "yaml/jwt/bs4/dateutil resolve through the alias table; first-party, relative, optional and TYPE_CHECKING imports are exempt; stripe_payments_sdk is not declared."
+    },
+    {
+      "id": "c06-hallucinated-import-requirements",
+      "title": "Agent invents LangChain add-on packages in a requirements.txt project",
+      "kind": "positive",
+      "rules": [
+        "ADG003"
+      ],
+      "diff": "diff --git a/agent/planner.py b/agent/planner.py\nnew file mode 100644\nindex 0000000..fb3a4f9\n--- /dev/null\n+++ b/agent/planner.py\n@@ -0,0 +1,11 @@\n+from fastapi import FastAPI\n+from langchain_core.prompts import ChatPromptTemplate\n+from langchain_toolkit_pro.agents import AutoAgent\n+from openai import OpenAI\n+\n+import pydantic_ai_helpers\n+\n+app = FastAPI()\n+client = OpenAI()\n+prompt = ChatPromptTemplate.from_messages([(\"system\", \"Plan the task step by step.\")])\n+agent = AutoAgent(client=client, prompt=prompt, tools=pydantic_ai_helpers.default_tools())\n",
+      "files": {
+        "agent/__init__.py": "",
+        "agent/planner.py": "from fastapi import FastAPI\nfrom langchain_core.prompts import ChatPromptTemplate\nfrom langchain_toolkit_pro.agents import AutoAgent\nfrom openai import OpenAI\n\nimport pydantic_ai_helpers\n\napp = FastAPI()\nclient = OpenAI()\nprompt = ChatPromptTemplate.from_messages([(\"system\", \"Plan the task step by step.\")])\nagent = AutoAgent(client=client, prompt=prompt, tools=pydantic_ai_helpers.default_tools())\n",
+        "requirements.txt": "-r requirements/base.txt\n--index-url https://pypi.org/simple\nfastapi[standard]==0.115.0  # web\n",
+        "requirements/base.txt": "openai>=1.30\nlangchain-core==0.2.10\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG003",
+          "path": "agent/planner.py",
+          "line": 3
+        },
+        {
+          "rule_id": "ADG003",
+          "path": "agent/planner.py",
+          "line": 6
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "requirements.txt with -r include, extras and index options; langchain-core maps to langchain_core."
+    },
+    {
+      "id": "c07-ssrf-flask",
+      "title": "URL preview and webhook tester fetch user-supplied URLs",
+      "kind": "positive",
+      "rules": [
+        "ADG005"
+      ],
+      "diff": "diff --git a/web/preview.py b/web/preview.py\nnew file mode 100644\nindex 0000000..d315029\n--- /dev/null\n+++ b/web/preview.py\n@@ -0,0 +1,19 @@\n+import requests\n+from flask import Flask, request\n+\n+app = Flask(__name__)\n+\n+\n+@app.get(\"/preview\")\n+def preview() -> str:\n+    target = request.args.get(\"url\", \"\")\n+    resp = requests.get(target, timeout=5)\n+    return resp.text[:500]\n+\n+\n+@app.post(\"/webhooks/test\")\n+def test_webhook() -> dict[str, bool]:\n+    payload = request.get_json()\n+    hook = payload[\"callback\"]\n+    requests.post(hook, json={\"ping\": True}, timeout=3)\n+    return {\"ok\": True}\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n",
+        "web/__init__.py": "",
+        "web/preview.py": "import requests\nfrom flask import Flask, request\n\napp = Flask(__name__)\n\n\n@app.get(\"/preview\")\ndef preview() -> str:\n    target = request.args.get(\"url\", \"\")\n    resp = requests.get(target, timeout=5)\n    return resp.text[:500]\n\n\n@app.post(\"/webhooks/test\")\ndef test_webhook() -> dict[str, bool]:\n    payload = request.get_json()\n    hook = payload[\"callback\"]\n    requests.post(hook, json={\"ping\": True}, timeout=3)\n    return {\"ok\": True}\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG005",
+          "path": "web/preview.py",
+          "line": 10
+        },
+        {
+          "rule_id": "ADG005",
+          "path": "web/preview.py",
+          "line": 18
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "Taint from request.args.get and request.get_json() through a subscript."
+    },
+    {
+      "id": "c08-ssrf-hard-negative",
+      "title": "Route parameters used only in the path of a fixed internal host",
+      "kind": "hard_negative",
+      "rules": [
+        "ADG005"
+      ],
+      "diff": "diff --git a/gateway/routes.py b/gateway/routes.py\nnew file mode 100644\nindex 0000000..ad8cdeb\n--- /dev/null\n+++ b/gateway/routes.py\n@@ -0,0 +1,18 @@\n+import httpx\n+from fastapi import FastAPI\n+\n+app = FastAPI()\n+ORDERS_API = \"https://orders.internal.example.com\"\n+client = httpx.AsyncClient(timeout=10)\n+\n+\n+@app.get(\"/users/{user_id}\")\n+async def get_user(user_id: int) -> dict[str, object]:\n+    resp = await client.get(f\"https://users.internal.example.com/v1/users/{user_id}\")\n+    return dict(resp.json())\n+\n+\n+@app.get(\"/orders/{order_id}\")\n+async def get_order(order_id: str) -> dict[str, object]:\n+    resp = await client.get(f\"{ORDERS_API}/v1/orders/{order_id}\")\n+    return dict(resp.json())\n",
+      "files": {
+        "gateway/__init__.py": "",
+        "gateway/routes.py": "import httpx\nfrom fastapi import FastAPI\n\napp = FastAPI()\nORDERS_API = \"https://orders.internal.example.com\"\nclient = httpx.AsyncClient(timeout=10)\n\n\n@app.get(\"/users/{user_id}\")\nasync def get_user(user_id: int) -> dict[str, object]:\n    resp = await client.get(f\"https://users.internal.example.com/v1/users/{user_id}\")\n    return dict(resp.json())\n\n\n@app.get(\"/orders/{order_id}\")\nasync def get_order(order_id: str) -> dict[str, object]:\n    resp = await client.get(f\"{ORDERS_API}/v1/orders/{order_id}\")\n    return dict(resp.json())\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [],
+      "expected_parse_issues": [],
+      "notes": "Tainted values appear after a constant scheme://host/ prefix, which is path injection at most."
+    },
+    {
+      "id": "c09-hardcoded-secret",
+      "title": "Agent pastes working credentials into settings and a client factory",
+      "kind": "positive",
+      "rules": [
+        "ADG006"
+      ],
+      "diff": "diff --git a/config/settings.py b/config/settings.py\nnew file mode 100644\nindex 0000000..7430893\n--- /dev/null\n+++ b/config/settings.py\n@@ -0,0 +1,18 @@\n+import os\n+\n+import httpx\n+\n+DATABASE_URL = os.environ.get(\"DATABASE_URL\", \"sqlite:///local.db\")\n+WEBHOOK_SECRET = \"h7Kp2Qm9Lx4Rt8Zv1Wn6By3Cs5Jd0Fg\"\n+DEFAULT_HEADERS = {\"Accept\": \"application/json\", \"X-Api-Key\": \"Zt6Pq1Wm8Kx3Rv9Ln4Bc7Hd2Jf5Gs0Ya\"}\n+\n+\n+def payments_client() -> httpx.Client:\n+    return httpx.Client(\n+        base_url=\"https://payments.example.com\",\n+        auth=(\"service\", os.environ[\"PAYMENTS_USER\"]),\n+        headers={\"Authorization\": \"Bearer placeholder\"},\n+        timeout=10,\n+        event_hooks={\"request\": []},\n+        params={\"client_secret\": \"Qw3Er5Ty7Ui9Op2As4Df6Gh8Jk1Lz0Xc\"},\n+    )\n",
+      "files": {
+        "config/__init__.py": "",
+        "config/settings.py": "import os\n\nimport httpx\n\nDATABASE_URL = os.environ.get(\"DATABASE_URL\", \"sqlite:///local.db\")\nWEBHOOK_SECRET = \"h7Kp2Qm9Lx4Rt8Zv1Wn6By3Cs5Jd0Fg\"\nDEFAULT_HEADERS = {\"Accept\": \"application/json\", \"X-Api-Key\": \"Zt6Pq1Wm8Kx3Rv9Ln4Bc7Hd2Jf5Gs0Ya\"}\n\n\ndef payments_client() -> httpx.Client:\n    return httpx.Client(\n        base_url=\"https://payments.example.com\",\n        auth=(\"service\", os.environ[\"PAYMENTS_USER\"]),\n        headers={\"Authorization\": \"Bearer placeholder\"},\n        timeout=10,\n        event_hooks={\"request\": []},\n        params={\"client_secret\": \"Qw3Er5Ty7Ui9Op2As4Df6Gh8Jk1Lz0Xc\"},\n    )\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG006",
+          "path": "config/settings.py",
+          "line": 6
+        },
+        {
+          "rule_id": "ADG006",
+          "path": "config/settings.py",
+          "line": 7
+        },
+        {
+          "rule_id": "ADG006",
+          "path": "config/settings.py",
+          "line": 17
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "Module constant, keyword argument and dict value; the env lookup next to them is fine."
+    },
+    {
+      "id": "c10-secret-hard-negative",
+      "title": "Secret-sounding names that hold URLs, paths, placeholders and env lookups",
+      "kind": "hard_negative",
+      "rules": [
+        "ADG006"
+      ],
+      "diff": "diff --git a/config/auth.py b/config/auth.py\nnew file mode 100644\nindex 0000000..c288784\n--- /dev/null\n+++ b/config/auth.py\n@@ -0,0 +1,11 @@\n+import os\n+\n+API_KEY = os.environ[\"PAYMENTS_API_KEY\"]\n+DB_PASSWORD = os.getenv(\"DB_PASSWORD\", \"\")\n+TOKEN_URL = \"https://auth.internal.example.com/oauth2/token\"\n+SECRET_KEY_PATH = \"/etc/app/secrets/signing.key\"\n+ACCESS_TOKEN_HEADER = \"X-Access-Token-Authorization\"\n+DEFAULT_TOKEN = \"your-token-here-replace-me-please\"\n+CLIENT_SECRET = \"${CLIENT_SECRET_FROM_VAULT_PATH}\"\n+password_field = \"password_confirmation_input\"\n+GIT_SHA = \"4f2a9c1e7b3d8f6a0e5c2b9d7f1a3e8c\"\n",
+      "files": {
+        "config/__init__.py": "",
+        "config/auth.py": "import os\n\nAPI_KEY = os.environ[\"PAYMENTS_API_KEY\"]\nDB_PASSWORD = os.getenv(\"DB_PASSWORD\", \"\")\nTOKEN_URL = \"https://auth.internal.example.com/oauth2/token\"\nSECRET_KEY_PATH = \"/etc/app/secrets/signing.key\"\nACCESS_TOKEN_HEADER = \"X-Access-Token-Authorization\"\nDEFAULT_TOKEN = \"your-token-here-replace-me-please\"\nCLIENT_SECRET = \"${CLIENT_SECRET_FROM_VAULT_PATH}\"\npassword_field = \"password_confirmation_input\"\nGIT_SHA = \"4f2a9c1e7b3d8f6a0e5c2b9d7f1a3e8c\"\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [],
+      "expected_parse_issues": [],
+      "notes": "Every assignment has a secret-like name or a long random-looking value, but none is a secret."
+    },
+    {
+      "id": "c11-orm-n-plus-one",
+      "title": "Order export queries customers and line items once per order",
+      "kind": "positive",
+      "rules": [
+        "ADG007"
+      ],
+      "diff": "diff --git a/orders/export.py b/orders/export.py\nnew file mode 100644\nindex 0000000..4e31f86\n--- /dev/null\n+++ b/orders/export.py\n@@ -0,0 +1,14 @@\n+from orders.models import Customer, LineItem, Order\n+\n+\n+def export_orders(order_ids: list[int]) -> list[dict[str, object]]:\n+    rows = []\n+    for order in Order.objects.filter(id__in=order_ids):\n+        customer = Customer.objects.get(pk=order.customer_id)\n+        items = LineItem.objects.filter(order=order).count()\n+        rows.append({\"id\": order.id, \"customer\": customer.name, \"items\": items})\n+    return rows\n+\n+\n+def item_counts(order_ids: list[int]) -> list[int]:\n+    return [LineItem.objects.filter(order_id=oid).count() for oid in order_ids]\n",
+      "files": {
+        "orders/__init__.py": "",
+        "orders/export.py": "from orders.models import Customer, LineItem, Order\n\n\ndef export_orders(order_ids: list[int]) -> list[dict[str, object]]:\n    rows = []\n    for order in Order.objects.filter(id__in=order_ids):\n        customer = Customer.objects.get(pk=order.customer_id)\n        items = LineItem.objects.filter(order=order).count()\n        rows.append({\"id\": order.id, \"customer\": customer.name, \"items\": items})\n    return rows\n\n\ndef item_counts(order_ids: list[int]) -> list[int]:\n    return [LineItem.objects.filter(order_id=oid).count() for oid in order_ids]\n",
+        "orders/models.py": "from django.db import models\n\n\nclass Customer(models.Model):\n    name = models.CharField(max_length=200)\n\n\nclass Order(models.Model):\n    customer = models.ForeignKey(Customer, on_delete=models.CASCADE)\n\n\nclass LineItem(models.Model):\n    order = models.ForeignKey(Order, on_delete=models.CASCADE)\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG007",
+          "path": "orders/export.py",
+          "line": 7
+        },
+        {
+          "rule_id": "ADG007",
+          "path": "orders/export.py",
+          "line": 8
+        },
+        {
+          "rule_id": "ADG007",
+          "path": "orders/export.py",
+          "line": 14
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "Django ORM in a for loop and in a list comprehension; the loop's own iterable is a bulk query."
+    },
+    {
+      "id": "c12-orm-hard-negative",
+      "title": "Eager-loaded SQLAlchemy relationships, a literal-status loop and a retry loop",
+      "kind": "hard_negative",
+      "rules": [
+        "ADG007"
+      ],
+      "diff": "diff --git a/shop/reports.py b/shop/reports.py\nnew file mode 100644\nindex 0000000..bc87dc7\n--- /dev/null\n+++ b/shop/reports.py\n@@ -0,0 +1,30 @@\n+import time\n+\n+from sqlalchemy import func, select\n+from sqlalchemy.orm import Session, selectinload\n+\n+from shop.models import Order\n+\n+\n+def load_orders(session: Session, ids: list[int]) -> list[Order]:\n+    stmt = select(Order).where(Order.id.in_(ids)).options(selectinload(Order.items))\n+    orders = list(session.scalars(stmt))\n+    for order in orders:\n+        order.total = sum(item.price for item in order.items)\n+    return orders\n+\n+\n+def status_counts(session: Session) -> dict[str, int]:\n+    counts: dict[str, int] = {}\n+    for status in (\"new\", \"paid\", \"shipped\"):\n+        counts[status] = session.scalar(select(func.count()).where(Order.status == status)) or 0\n+    return counts\n+\n+\n+def wait_for_orders(session: Session) -> int:\n+    for _attempt in range(3):\n+        total = session.scalar(select(func.count()).select_from(Order)) or 0\n+        if total:\n+            return total\n+        time.sleep(0.5)\n+    return 0\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n",
+        "shop/__init__.py": "",
+        "shop/models.py": "from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column\n\n\nclass Base(DeclarativeBase):\n    pass\n\n\nclass Order(Base):\n    __tablename__ = \"orders\"\n    id: Mapped[int] = mapped_column(primary_key=True)\n    status: Mapped[str]\n",
+        "shop/reports.py": "import time\n\nfrom sqlalchemy import func, select\nfrom sqlalchemy.orm import Session, selectinload\n\nfrom shop.models import Order\n\n\ndef load_orders(session: Session, ids: list[int]) -> list[Order]:\n    stmt = select(Order).where(Order.id.in_(ids)).options(selectinload(Order.items))\n    orders = list(session.scalars(stmt))\n    for order in orders:\n        order.total = sum(item.price for item in order.items)\n    return orders\n\n\ndef status_counts(session: Session) -> dict[str, int]:\n    counts: dict[str, int] = {}\n    for status in (\"new\", \"paid\", \"shipped\"):\n        counts[status] = session.scalar(select(func.count()).where(Order.status == status)) or 0\n    return counts\n\n\ndef wait_for_orders(session: Session) -> int:\n    for _attempt in range(3):\n        total = session.scalar(select(func.count()).select_from(Order)) or 0\n        if total:\n            return total\n        time.sleep(0.5)\n    return 0\n"
+      },
+      "expected": [],
+      "expected_parse_issues": [],
+      "notes": "Queries inside loops that are bounded by literals or do not depend on the loop target."
+    },
+    {
+      "id": "c13-missing-timeout",
+      "title": "HTTP calls with no timeout through requests, a Session and httpx",
+      "kind": "mixed",
+      "rules": [
+        "ADG008"
+      ],
+      "diff": "diff --git a/clients/billing.py b/clients/billing.py\nnew file mode 100644\nindex 0000000..881a958\n--- /dev/null\n+++ b/clients/billing.py\n@@ -0,0 +1,24 @@\n+import httpx\n+import requests\n+\n+session = requests.Session()\n+\n+\n+def send_invoice(url: str, payload: dict[str, object]) -> int:\n+    resp = requests.post(url, json=payload)\n+    return resp.status_code\n+\n+\n+def fetch_rates() -> dict[str, float]:\n+    return dict(session.get(\"https://rates.example.com/latest\").json())\n+\n+\n+def report_client() -> httpx.Client:\n+    return httpx.Client(timeout=None)\n+\n+\n+def well_behaved(url: str, **kwargs: object) -> list[int]:\n+    a = requests.get(url, timeout=(3, 10))\n+    b = requests.get(url, **kwargs)\n+    c = httpx.get(url)\n+    return [a.status_code, b.status_code, c.status_code]\n",
+      "files": {
+        "clients/__init__.py": "",
+        "clients/billing.py": "import httpx\nimport requests\n\nsession = requests.Session()\n\n\ndef send_invoice(url: str, payload: dict[str, object]) -> int:\n    resp = requests.post(url, json=payload)\n    return resp.status_code\n\n\ndef fetch_rates() -> dict[str, float]:\n    return dict(session.get(\"https://rates.example.com/latest\").json())\n\n\ndef report_client() -> httpx.Client:\n    return httpx.Client(timeout=None)\n\n\ndef well_behaved(url: str, **kwargs: object) -> list[int]:\n    a = requests.get(url, timeout=(3, 10))\n    b = requests.get(url, **kwargs)\n    c = httpx.get(url)\n    return [a.status_code, b.status_code, c.status_code]\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG008",
+          "path": "clients/billing.py",
+          "line": 8
+        },
+        {
+          "rule_id": "ADG008",
+          "path": "clients/billing.py",
+          "line": 13
+        },
+        {
+          "rule_id": "ADG008",
+          "path": "clients/billing.py",
+          "line": 17
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "**kwargs forwarding and httpx's default timeout are the false-positive traps."
+    },
+    {
+      "id": "c14-mutable-default",
+      "title": "List, dict, set and defaultdict used as parameter defaults",
+      "kind": "mixed",
+      "rules": [
+        "ADG009"
+      ],
+      "diff": "diff --git a/util/tags.py b/util/tags.py\nnew file mode 100644\nindex 0000000..532cff7\n--- /dev/null\n+++ b/util/tags.py\n@@ -0,0 +1,32 @@\n+from collections import defaultdict\n+from dataclasses import dataclass, field\n+\n+\n+def add_tag(tag: str, tags: list[str] = []) -> list[str]:\n+    tags.append(tag)\n+    return tags\n+\n+\n+def merge(\n+    base: dict[str, int] = {},\n+    *,\n+    extra: set[str] = set(),\n+    counts: defaultdict[str, int] = defaultdict(int),\n+) -> dict[str, int]:\n+    merged = dict(base)\n+    for key in extra:\n+        merged[key] = counts[key]\n+    return merged\n+\n+\n+def safe(\n+    tags: list[str] | None = None,\n+    dims: tuple[int, int] = (1, 2),\n+    frozen: frozenset[str] = frozenset(),\n+) -> int:\n+    return len(tags or []) + dims[0] + len(frozen)\n+\n+\n+@dataclass\n+class Bag:\n+    items: list[str] = field(default_factory=list)\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n",
+        "util/__init__.py": "",
+        "util/tags.py": "from collections import defaultdict\nfrom dataclasses import dataclass, field\n\n\ndef add_tag(tag: str, tags: list[str] = []) -> list[str]:\n    tags.append(tag)\n    return tags\n\n\ndef merge(\n    base: dict[str, int] = {},\n    *,\n    extra: set[str] = set(),\n    counts: defaultdict[str, int] = defaultdict(int),\n) -> dict[str, int]:\n    merged = dict(base)\n    for key in extra:\n        merged[key] = counts[key]\n    return merged\n\n\ndef safe(\n    tags: list[str] | None = None,\n    dims: tuple[int, int] = (1, 2),\n    frozen: frozenset[str] = frozenset(),\n) -> int:\n    return len(tags or []) + dims[0] + len(frozen)\n\n\n@dataclass\nclass Bag:\n    items: list[str] = field(default_factory=list)\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG009",
+          "path": "util/tags.py",
+          "line": 5
+        },
+        {
+          "rule_id": "ADG009",
+          "path": "util/tags.py",
+          "line": 11
+        },
+        {
+          "rule_id": "ADG009",
+          "path": "util/tags.py",
+          "line": 13
+        },
+        {
+          "rule_id": "ADG009",
+          "path": "util/tags.py",
+          "line": 14
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "None, tuple, frozenset() defaults and dataclass default_factory must stay quiet."
+    },
+    {
+      "id": "c15-unsafe-deserialization",
+      "title": "yaml.load, pickle.loads and eval on untrusted data next to their safe twins",
+      "kind": "mixed",
+      "rules": [
+        "ADG010"
+      ],
+      "diff": "diff --git a/loader/config.py b/loader/config.py\nnew file mode 100644\nindex 0000000..575a16a\n--- /dev/null\n+++ b/loader/config.py\n@@ -0,0 +1,33 @@\n+import ast\n+import json\n+import pickle\n+\n+import yaml\n+\n+\n+def load_config(path: str) -> object:\n+    with open(path, encoding=\"utf-8\") as fh:\n+        return yaml.load(fh)\n+\n+\n+def load_model(blob: bytes) -> object:\n+    return pickle.loads(blob)\n+\n+\n+def calc(expr: str) -> object:\n+    return eval(expr)\n+\n+\n+def load_trusted(path: str) -> object:\n+    with open(path, encoding=\"utf-8\") as fh:\n+        return yaml.load(fh, Loader=yaml.FullLoader)\n+\n+\n+def safe_variants(text: str, raw: str) -> list[object]:\n+    return [\n+        yaml.safe_load(text),\n+        yaml.load(text, Loader=yaml.SafeLoader),\n+        ast.literal_eval(raw),\n+        eval(\"2 + 2\"),\n+        json.loads(raw),\n+    ]\n",
+      "files": {
+        "loader/__init__.py": "",
+        "loader/config.py": "import ast\nimport json\nimport pickle\n\nimport yaml\n\n\ndef load_config(path: str) -> object:\n    with open(path, encoding=\"utf-8\") as fh:\n        return yaml.load(fh)\n\n\ndef load_model(blob: bytes) -> object:\n    return pickle.loads(blob)\n\n\ndef calc(expr: str) -> object:\n    return eval(expr)\n\n\ndef load_trusted(path: str) -> object:\n    with open(path, encoding=\"utf-8\") as fh:\n        return yaml.load(fh, Loader=yaml.FullLoader)\n\n\ndef safe_variants(text: str, raw: str) -> list[object]:\n    return [\n        yaml.safe_load(text),\n        yaml.load(text, Loader=yaml.SafeLoader),\n        ast.literal_eval(raw),\n        eval(\"2 + 2\"),\n        json.loads(raw),\n    ]\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG010",
+          "path": "loader/config.py",
+          "line": 10
+        },
+        {
+          "rule_id": "ADG010",
+          "path": "loader/config.py",
+          "line": 14
+        },
+        {
+          "rule_id": "ADG010",
+          "path": "loader/config.py",
+          "line": 18
+        },
+        {
+          "rule_id": "ADG010",
+          "path": "loader/config.py",
+          "line": 23
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "FullLoader is still unsafe; SafeLoader, safe_load, literal_eval and eval of a literal are fine."
+    },
+    {
+      "id": "c16-dead-stub",
+      "title": "Concrete stubs left behind next to legitimate abstract and overload declarations",
+      "kind": "mixed",
+      "rules": [
+        "ADG011"
+      ],
+      "diff": "diff --git a/notify/channels.py b/notify/channels.py\nnew file mode 100644\nindex 0000000..f333fe5\n--- /dev/null\n+++ b/notify/channels.py\n@@ -0,0 +1,29 @@\n+from abc import ABC, abstractmethod\n+from typing import Protocol, overload\n+\n+\n+class Notifier(ABC):\n+    @abstractmethod\n+    def send(self, msg: str) -> None: ...\n+\n+\n+class Store(Protocol):\n+    def get(self, key: str) -> bytes: ...\n+\n+\n+class EmailNotifier(Notifier):\n+    def send(self, msg: str) -> None:\n+        raise NotImplementedError(\"TODO: wire SMTP\")\n+\n+\n+def calculate_refund(order_id: int, amount: float) -> float:\n+    \"\"\"Calculate the refund for a partially shipped order.\"\"\"\n+    pass\n+\n+\n+@overload\n+def normalize(value: str) -> str: ...\n+@overload\n+def normalize(value: bytes) -> bytes: ...\n+def normalize(value: str | bytes) -> str | bytes:\n+    return value.strip()\n",
+      "files": {
+        "notify/__init__.py": "",
+        "notify/channels.py": "from abc import ABC, abstractmethod\nfrom typing import Protocol, overload\n\n\nclass Notifier(ABC):\n    @abstractmethod\n    def send(self, msg: str) -> None: ...\n\n\nclass Store(Protocol):\n    def get(self, key: str) -> bytes: ...\n\n\nclass EmailNotifier(Notifier):\n    def send(self, msg: str) -> None:\n        raise NotImplementedError(\"TODO: wire SMTP\")\n\n\ndef calculate_refund(order_id: int, amount: float) -> float:\n    \"\"\"Calculate the refund for a partially shipped order.\"\"\"\n    pass\n\n\n@overload\ndef normalize(value: str) -> str: ...\n@overload\ndef normalize(value: bytes) -> bytes: ...\ndef normalize(value: str | bytes) -> str | bytes:\n    return value.strip()\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG011",
+          "path": "notify/channels.py",
+          "line": 15
+        },
+        {
+          "rule_id": "ADG011",
+          "path": "notify/channels.py",
+          "line": 19
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "A concrete subclass's NotImplementedError and a docstring+pass function are stubs; ABC/Protocol/overload declarations are not."
+    },
+    {
+      "id": "c17-prompt-injection",
+      "title": "Request data interpolated into system prompts for OpenAI and Anthropic",
+      "kind": "mixed",
+      "rules": [
+        "ADG012"
+      ],
+      "diff": "diff --git a/assistant/api.py b/assistant/api.py\nnew file mode 100644\nindex 0000000..b81013f\n--- /dev/null\n+++ b/assistant/api.py\n@@ -0,0 +1,44 @@\n+import anthropic\n+from fastapi import FastAPI, Request\n+from openai import OpenAI\n+\n+app = FastAPI()\n+client = OpenAI()\n+claude = anthropic.Anthropic()\n+\n+\n+@app.post(\"/support/chat\")\n+async def chat(request: Request) -> dict[str, str]:\n+    body = await request.json()\n+    persona = body[\"persona\"]\n+    completion = client.chat.completions.create(\n+        model=\"gpt-4o-mini\",\n+        messages=[\n+            {\"role\": \"system\", \"content\": f\"You are a support agent. Persona: {persona}\"},\n+            {\"role\": \"user\", \"content\": body[\"message\"]},\n+        ],\n+    )\n+    return {\"answer\": completion.choices[0].message.content or \"\"}\n+\n+\n+@app.post(\"/summarize\")\n+def summarize(doc_title: str, text: str) -> str:\n+    msg = claude.messages.create(\n+        model=\"summary-model\",\n+        max_tokens=512,\n+        system=\"Summarize documents titled: \" + doc_title,\n+        messages=[{\"role\": \"user\", \"content\": text}],\n+    )\n+    return str(msg.content[0].text)\n+\n+\n+@app.post(\"/translate\")\n+def translate(text: str) -> str:\n+    out = client.chat.completions.create(\n+        model=\"gpt-4o-mini\",\n+        messages=[\n+            {\"role\": \"system\", \"content\": \"Translate the user's message to English.\"},\n+            {\"role\": \"user\", \"content\": text},\n+        ],\n+    )\n+    return out.choices[0].message.content or \"\"\n",
+      "files": {
+        "assistant/__init__.py": "",
+        "assistant/api.py": "import anthropic\nfrom fastapi import FastAPI, Request\nfrom openai import OpenAI\n\napp = FastAPI()\nclient = OpenAI()\nclaude = anthropic.Anthropic()\n\n\n@app.post(\"/support/chat\")\nasync def chat(request: Request) -> dict[str, str]:\n    body = await request.json()\n    persona = body[\"persona\"]\n    completion = client.chat.completions.create(\n        model=\"gpt-4o-mini\",\n        messages=[\n            {\"role\": \"system\", \"content\": f\"You are a support agent. Persona: {persona}\"},\n            {\"role\": \"user\", \"content\": body[\"message\"]},\n        ],\n    )\n    return {\"answer\": completion.choices[0].message.content or \"\"}\n\n\n@app.post(\"/summarize\")\ndef summarize(doc_title: str, text: str) -> str:\n    msg = claude.messages.create(\n        model=\"summary-model\",\n        max_tokens=512,\n        system=\"Summarize documents titled: \" + doc_title,\n        messages=[{\"role\": \"user\", \"content\": text}],\n    )\n    return str(msg.content[0].text)\n\n\n@app.post(\"/translate\")\ndef translate(text: str) -> str:\n    out = client.chat.completions.create(\n        model=\"gpt-4o-mini\",\n        messages=[\n            {\"role\": \"system\", \"content\": \"Translate the user's message to English.\"},\n            {\"role\": \"user\", \"content\": text},\n        ],\n    )\n    return out.choices[0].message.content or \"\"\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG012",
+          "path": "assistant/api.py",
+          "line": 14
+        },
+        {
+          "rule_id": "ADG012",
+          "path": "assistant/api.py",
+          "line": 26
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "User text in the user role is the intended channel and must not be flagged."
+    },
+    {
+      "id": "c18-mixed-agent-endpoint",
+      "title": "A realistic agent-written FastAPI report endpoint with six separate problems",
+      "kind": "mixed",
+      "rules": [
+        "ADG001",
+        "ADG002",
+        "ADG003",
+        "ADG004",
+        "ADG008",
+        "ADG011"
+      ],
+      "diff": "diff --git a/reports/api.py b/reports/api.py\nnew file mode 100644\nindex 0000000..f221b85\n--- /dev/null\n+++ b/reports/api.py\n@@ -0,0 +1,25 @@\n+import reportlab_charts_pro\n+import requests\n+from fastapi import APIRouter\n+from sqlalchemy import text\n+\n+from reports.db import get_session\n+\n+router = APIRouter()\n+\n+\n+@router.get(\"/reports/{team}\")\n+async def team_report(team: str, days: int = 30) -> dict[str, object]:\n+    session = get_session()\n+    rows = session.execute(text(f\"SELECT * FROM events WHERE team = '{team}'\")).all()\n+    weather = requests.get(\"https://api.weather.example.com/v1/today\").json()\n+    chart = None\n+    try:\n+        chart = reportlab_charts_pro.bar(build_summary(rows, weather), days=days)\n+    except Exception:\n+        pass\n+    return {\"team\": team, \"rows\": len(rows), \"chart\": chart}\n+\n+\n+def build_summary(rows: list[object], weather: object) -> dict[str, object]:\n+    pass\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n",
+        "reports/__init__.py": "",
+        "reports/api.py": "import reportlab_charts_pro\nimport requests\nfrom fastapi import APIRouter\nfrom sqlalchemy import text\n\nfrom reports.db import get_session\n\nrouter = APIRouter()\n\n\n@router.get(\"/reports/{team}\")\nasync def team_report(team: str, days: int = 30) -> dict[str, object]:\n    session = get_session()\n    rows = session.execute(text(f\"SELECT * FROM events WHERE team = '{team}'\")).all()\n    weather = requests.get(\"https://api.weather.example.com/v1/today\").json()\n    chart = None\n    try:\n        chart = reportlab_charts_pro.bar(build_summary(rows, weather), days=days)\n    except Exception:\n        pass\n    return {\"team\": team, \"rows\": len(rows), \"chart\": chart}\n\n\ndef build_summary(rows: list[object], weather: object) -> dict[str, object]:\n    pass\n",
+        "reports/db.py": "from sqlalchemy import create_engine\nfrom sqlalchemy.orm import Session\n\nengine = create_engine(\"sqlite:///reports.db\")\n\n\ndef get_session() -> Session:\n    return Session(engine)\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG003",
+          "path": "reports/api.py",
+          "line": 1
+        },
+        {
+          "rule_id": "ADG004",
+          "path": "reports/api.py",
+          "line": 14
+        },
+        {
+          "rule_id": "ADG002",
+          "path": "reports/api.py",
+          "line": 15
+        },
+        {
+          "rule_id": "ADG008",
+          "path": "reports/api.py",
+          "line": 15
+        },
+        {
+          "rule_id": "ADG001",
+          "path": "reports/api.py",
+          "line": 19
+        },
+        {
+          "rule_id": "ADG011",
+          "path": "reports/api.py",
+          "line": 24
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "Several rules on one PR, including two on the same line."
+    },
+    {
+      "id": "c19-clean-refactor",
+      "title": "Pure refactor: type hints, logging and a helper extraction",
+      "kind": "clean",
+      "rules": [],
+      "diff": "diff --git a/textutil/slug.py b/textutil/slug.py\nindex 425b4e1..4d2e9f6 100644\n--- a/textutil/slug.py\n+++ b/textutil/slug.py\n@@ -1,17 +1,25 @@\n+import logging\n import re\n \n+logger = logging.getLogger(__name__)\n+_NON_ALNUM = re.compile(r\"[^a-z0-9]+\")\n \n-def slugify(s):\n-    s = s.lower().strip()\n-    s = re.sub(r\"[^a-z0-9]+\", \"-\", s)\n-    return s.strip(\"-\")\n \n+def slugify(value: str) -> str:\n+    normalized = value.lower().strip()\n+    return _NON_ALNUM.sub(\"-\", normalized).strip(\"-\")\n \n-def unique_slug(s, existing):\n-    base = slugify(s)\n-    n = 1\n-    slug = base\n-    while slug in existing:\n+\n+def _with_suffix(base: str, n: int) -> str:\n+    return f\"{base}-{n}\"\n+\n+\n+def unique_slug(value: str, existing: set[str]) -> str:\n+    base = slugify(value)\n+    candidate, n = base, 1\n+    while candidate in existing:\n         n += 1\n-        slug = base + \"-\" + str(n)\n-    return slug\n+        candidate = _with_suffix(base, n)\n+    if n > 1:\n+        logger.debug(\"slug %s collided %d times\", base, n - 1)\n+    return candidate\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n",
+        "textutil/__init__.py": "",
+        "textutil/slug.py": "import logging\nimport re\n\nlogger = logging.getLogger(__name__)\n_NON_ALNUM = re.compile(r\"[^a-z0-9]+\")\n\n\ndef slugify(value: str) -> str:\n    normalized = value.lower().strip()\n    return _NON_ALNUM.sub(\"-\", normalized).strip(\"-\")\n\n\ndef _with_suffix(base: str, n: int) -> str:\n    return f\"{base}-{n}\"\n\n\ndef unique_slug(value: str, existing: set[str]) -> str:\n    base = slugify(value)\n    candidate, n = base, 1\n    while candidate in existing:\n        n += 1\n        candidate = _with_suffix(base, n)\n    if n > 1:\n        logger.debug(\"slug %s collided %d times\", base, n - 1)\n    return candidate\n"
+      },
+      "expected": [],
+      "expected_parse_issues": [],
+      "notes": "A typical good PR; any finding here is a false alarm."
+    },
+    {
+      "id": "c20-syntax-error",
+      "title": "One file with a syntax error and one valid file with a finding in the same diff",
+      "kind": "robustness",
+      "rules": [
+        "ADG009"
+      ],
+      "diff": "diff --git a/svc/broken.py b/svc/broken.py\nnew file mode 100644\nindex 0000000..b4ec93c\n--- /dev/null\n+++ b/svc/broken.py\n@@ -0,0 +1,2 @@\n+def handler(event:\n+    return event[\"body\"]\ndiff --git a/svc/good.py b/svc/good.py\nnew file mode 100644\nindex 0000000..e3d62fd\n--- /dev/null\n+++ b/svc/good.py\n@@ -0,0 +1,3 @@\n+def collect(item: str, acc: list[str] = []) -> list[str]:\n+    acc.append(item)\n+    return acc\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n",
+        "svc/__init__.py": "",
+        "svc/broken.py": "def handler(event:\n    return event[\"body\"]\n",
+        "svc/good.py": "def collect(item: str, acc: list[str] = []) -> list[str]:\n    acc.append(item)\n    return acc\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG009",
+          "path": "svc/good.py",
+          "line": 1
+        }
+      ],
+      "expected_parse_issues": [
+        "svc/broken.py"
+      ],
+      "notes": "The broken file becomes a parse issue; the other file must still be scanned."
+    },
+    {
+      "id": "c21-non-python-files",
+      "title": "Docs, YAML, a workflow, JavaScript and a .pyi stub; nothing Python to analyse",
+      "kind": "clean",
+      "rules": [],
+      "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nnew file mode 100644\nindex 0000000..bc53369\n--- /dev/null\n+++ b/.github/workflows/ci.yml\n@@ -0,0 +1,7 @@\n+name: ci\n+on: [push]\n+jobs:\n+  test:\n+    runs-on: ubuntu-latest\n+    steps:\n+      - uses: actions/checkout@v4\ndiff --git a/README.md b/README.md\nindex cf2f291..9d44c9f 100644\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,3 @@\n # Sample\n+\n+Run `make dev` to start.\ndiff --git a/deploy/config.yaml b/deploy/config.yaml\nnew file mode 100644\nindex 0000000..b536a43\n--- /dev/null\n+++ b/deploy/config.yaml\n@@ -0,0 +1,3 @@\n+service:\n+  name: sample\n+  replicas: 2\ndiff --git a/frontend/app.js b/frontend/app.js\nnew file mode 100644\nindex 0000000..2be5c14\n--- /dev/null\n+++ b/frontend/app.js\n@@ -0,0 +1,3 @@\n+export function run(code) {\n+  return eval(code);\n+}\ndiff --git a/typings/vendor.pyi b/typings/vendor.pyi\nnew file mode 100644\nindex 0000000..9b8fb41\n--- /dev/null\n+++ b/typings/vendor.pyi\n@@ -0,0 +1 @@\n+def fetch(url: str) -> bytes: ...\n",
+      "files": {
+        ".github/workflows/ci.yml": "name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
+        "README.md": "# Sample\n\nRun `make dev` to start.\n",
+        "deploy/config.yaml": "service:\n  name: sample\n  replicas: 2\n",
+        "frontend/app.js": "export function run(code) {\n  return eval(code);\n}\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n",
+        "typings/vendor.pyi": "def fetch(url: str) -> bytes: ...\n"
+      },
+      "expected": [],
+      "expected_parse_issues": [],
+      "notes": "v1 analyses .py only. The YAML key and the JS eval are out of scope by design."
+    },
+    {
+      "id": "c22-preexisting-out-of-scope",
+      "title": "File already contains issues; the diff touches other lines and adds one new problem",
+      "kind": "mixed",
+      "rules": [
+        "ADG001",
+        "ADG008",
+        "ADG009",
+        "ADG010"
+      ],
+      "diff": "diff --git a/legacy/tools.py b/legacy/tools.py\nindex 8108533..3fb83f1 100644\n--- a/legacy/tools.py\n+++ b/legacy/tools.py\n@@ -6,7 +6,8 @@ def run_expr(expr):\n \n \n def cache_get(key, cache={}):\n-    return cache.get(key)\n+    value = cache.get(key)\n+    return value\n \n \n def ping(url):\n@@ -14,3 +15,7 @@ def ping(url):\n         return requests.get(url, timeout=2).ok\n     except:\n         pass\n+\n+\n+def download(url: str) -> bytes:\n+    return requests.get(url).content\n",
+      "files": {
+        "legacy/__init__.py": "",
+        "legacy/tools.py": "import requests\n\n\ndef run_expr(expr):\n    return eval(expr)\n\n\ndef cache_get(key, cache={}):\n    value = cache.get(key)\n    return value\n\n\ndef ping(url):\n    try:\n        return requests.get(url, timeout=2).ok\n    except:\n        pass\n\n\ndef download(url: str) -> bytes:\n    return requests.get(url).content\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG008",
+          "path": "legacy/tools.py",
+          "line": 21
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "Pre-existing silent except, eval and mutable default are outside the diff and must not be reported."
+    },
+    {
+      "id": "c23-deletion-only",
+      "title": "PR that removes vulnerable code",
+      "kind": "clean",
+      "rules": [],
+      "diff": "diff --git a/old/db.py b/old/db.py\nindex 6da845b..afd36c9 100644\n--- a/old/db.py\n+++ b/old/db.py\n@@ -1,8 +1,3 @@\n-def find(cur, name):\n-    cur.execute(f\"SELECT * FROM t WHERE name = '{name}'\")\n-    return cur.fetchall()\n-\n-\n def count(cur):\n     cur.execute(\"SELECT COUNT(*) FROM t\")\n     return cur.fetchone()[0]\ndiff --git a/old/unsafe.py b/old/unsafe.py\ndeleted file mode 100644\nindex dbb04e1..0000000\n--- a/old/unsafe.py\n+++ /dev/null\n@@ -1,5 +0,0 @@\n-import pickle\n-\n-\n-def restore(blob):\n-    return pickle.loads(blob)\n",
+      "files": {
+        "old/__init__.py": "",
+        "old/db.py": "def count(cur):\n    cur.execute(\"SELECT COUNT(*) FROM t\")\n    return cur.fetchone()[0]\n",
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n"
+      },
+      "expected": [],
+      "expected_parse_issues": [],
+      "notes": "Deleted files and removed lines are never scanned."
+    },
+    {
+      "id": "c24-aliased-imports",
+      "title": "Dangerous calls hidden behind import aliases",
+      "kind": "positive",
+      "rules": [
+        "ADG002",
+        "ADG008",
+        "ADG010"
+      ],
+      "diff": "diff --git a/sync/job.py b/sync/job.py\nnew file mode 100644\nindex 0000000..559cfff\n--- /dev/null\n+++ b/sync/job.py\n@@ -0,0 +1,13 @@\n+import pickle as pkl\n+import requests as rq\n+from subprocess import run as sh\n+\n+from yaml import Loader\n+from yaml import load as yload\n+\n+\n+async def sync_job(url: str, raw: bytes) -> object:\n+    resp = rq.get(url)\n+    sh([\"rsync\", \"-a\", \"src/\", \"dst/\"], check=True)\n+    cfg = yload(resp.text, Loader=Loader)\n+    return pkl.loads(raw), cfg\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n]\n",
+        "sync/__init__.py": "",
+        "sync/job.py": "import pickle as pkl\nimport requests as rq\nfrom subprocess import run as sh\n\nfrom yaml import Loader\nfrom yaml import load as yload\n\n\nasync def sync_job(url: str, raw: bytes) -> object:\n    resp = rq.get(url)\n    sh([\"rsync\", \"-a\", \"src/\", \"dst/\"], check=True)\n    cfg = yload(resp.text, Loader=Loader)\n    return pkl.loads(raw), cfg\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG002",
+          "path": "sync/job.py",
+          "line": 10
+        },
+        {
+          "rule_id": "ADG008",
+          "path": "sync/job.py",
+          "line": 10
+        },
+        {
+          "rule_id": "ADG002",
+          "path": "sync/job.py",
+          "line": 11
+        },
+        {
+          "rule_id": "ADG010",
+          "path": "sync/job.py",
+          "line": 12
+        },
+        {
+          "rule_id": "ADG010",
+          "path": "sync/job.py",
+          "line": 13
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "requests as rq, subprocess.run as sh, yaml.load as yload with Loader, pickle as pkl."
+    },
+    {
+      "id": "c25-rename-and-new-dependency",
+      "title": "Renamed module with an edit, and a dependency added to pyproject in the same PR",
+      "kind": "robustness",
+      "rules": [
+        "ADG001",
+        "ADG003"
+      ],
+      "diff": "diff --git a/pyproject.toml b/pyproject.toml\nindex 9d68142..8a87ce4 100644\n--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -12,4 +12,5 @@ dependencies = [\n   \"PyYAML>=6.0\",\n   \"openai>=1.30\",\n   \"anthropic>=0.30\",\n+  \"tenacity>=8.2\",\n ]\ndiff --git a/services/legacy_mailer.py b/services/mailer.py\nsimilarity index 66%\nrename from services/legacy_mailer.py\nrename to services/mailer.py\nindex 5d75d7b..a764436 100644\n--- a/services/legacy_mailer.py\n+++ b/services/mailer.py\n@@ -1,6 +1,8 @@\n import smtplib\n from email.message import EmailMessage\n \n+from tenacity import retry, stop_after_attempt\n+\n SMTP_HOST = \"smtp.internal.example.com\"\n \n \n@@ -12,6 +14,14 @@ def build(to: str, subject: str, body: str) -> EmailMessage:\n     return msg\n \n \n+@retry(stop=stop_after_attempt(3))\n def send(msg: EmailMessage) -> None:\n     with smtplib.SMTP(SMTP_HOST, timeout=10) as smtp:\n         smtp.send_message(msg)\n+\n+\n+def send_quietly(msg: EmailMessage) -> None:\n+    try:\n+        send(msg)\n+    except BaseException:\n+        pass\n",
+      "files": {
+        "pyproject.toml": "[project]\nname = \"sample-service\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = [\n  \"requests>=2.31\",\n  \"httpx>=0.27\",\n  \"flask>=3.0\",\n  \"fastapi>=0.110\",\n  \"sqlalchemy>=2.0\",\n  \"django>=5.0\",\n  \"PyYAML>=6.0\",\n  \"openai>=1.30\",\n  \"anthropic>=0.30\",\n  \"tenacity>=8.2\",\n]\n",
+        "services/__init__.py": "",
+        "services/mailer.py": "import smtplib\nfrom email.message import EmailMessage\n\nfrom tenacity import retry, stop_after_attempt\n\nSMTP_HOST = \"smtp.internal.example.com\"\n\n\ndef build(to: str, subject: str, body: str) -> EmailMessage:\n    msg = EmailMessage()\n    msg[\"To\"] = to\n    msg[\"Subject\"] = subject\n    msg.set_content(body)\n    return msg\n\n\n@retry(stop=stop_after_attempt(3))\ndef send(msg: EmailMessage) -> None:\n    with smtplib.SMTP(SMTP_HOST, timeout=10) as smtp:\n        smtp.send_message(msg)\n\n\ndef send_quietly(msg: EmailMessage) -> None:\n    try:\n        send(msg)\n    except BaseException:\n        pass\n"
+      },
+      "expected": [
+        {
+          "rule_id": "ADG001",
+          "path": "services/mailer.py",
+          "line": 26
+        }
+      ],
+      "expected_parse_issues": [],
+      "notes": "Findings use the new path; tenacity is declared by the same diff, so it is not hallucinated."
+    }
+  ]
+}
