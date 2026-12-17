@@ -26,15 +26,20 @@ class Severity(StrEnum):
 
 
 class RuleId(StrEnum):
-    """Rules built in pass 1. ADG005, ADG007, ADG008, ADG009, ADG011 and ADG012 are specified in
-    ARCHITECTURE_SPEC.md but not implemented yet."""
+    """The twelve rules of ARCHITECTURE_SPEC.md."""
 
     SILENT_EXCEPTION = "ADG001"
     BLOCKING_IO_IN_ASYNC = "ADG002"
     UNRESOLVABLE_IMPORT = "ADG003"
     SQL_INJECTION = "ADG004"
+    SSRF = "ADG005"
     HARDCODED_SECRET = "ADG006"  # noqa: S105 - a rule id, not a password
+    ORM_QUERY_IN_LOOP = "ADG007"
+    UNBOUNDED_EXTERNAL_CALL = "ADG008"
+    MUTABLE_SHARED_STATE = "ADG009"
     UNSAFE_DESERIALIZATION = "ADG010"
+    DEAD_OR_SHADOWED_CODE = "ADG011"
+    PROMPT_INJECTION_SINK = "ADG012"
 
 
 def _no_traversal(p: str) -> str:
