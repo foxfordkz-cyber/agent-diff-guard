@@ -26,7 +26,7 @@ class Severity(StrEnum):
 
 
 class RuleId(StrEnum):
-    """Rules built so far. ADG012 is specified in ARCHITECTURE_SPEC.md but not implemented yet."""
+    """The twelve rules of ARCHITECTURE_SPEC.md."""
 
     SILENT_EXCEPTION = "ADG001"
     BLOCKING_IO_IN_ASYNC = "ADG002"
@@ -39,6 +39,7 @@ class RuleId(StrEnum):
     MUTABLE_SHARED_STATE = "ADG009"
     UNSAFE_DESERIALIZATION = "ADG010"
     DEAD_OR_SHADOWED_CODE = "ADG011"
+    PROMPT_INJECTION_SINK = "ADG012"
 
 
 def _no_traversal(p: str) -> str:

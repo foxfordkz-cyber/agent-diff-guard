@@ -87,7 +87,7 @@
       "type": "object"
     },
     "RuleId": {
-      "description": "Rules built so far. ADG012 is specified in ARCHITECTURE_SPEC.md but not implemented yet.",
+      "description": "The twelve rules of ARCHITECTURE_SPEC.md.",
       "enum": [
         "ADG001",
         "ADG002",
@@ -99,7 +99,8 @@
         "ADG008",
         "ADG009",
         "ADG010",
-        "ADG011"
+        "ADG011",
+        "ADG012"
       ],
       "title": "RuleId",
       "type": "string"

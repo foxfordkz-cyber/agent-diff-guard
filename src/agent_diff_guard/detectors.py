@@ -1485,6 +1485,73 @@ def dead_or_shadowed_code(m: Module) -> Iterator[Hit]:
     yield from _stubs(m)
 
 
+# --------------------------------------------------------------------------- ADG012
+
+SYSTEM_ROLES = {"system", "developer"}
+CHAT_CALLS = (["chat", "completions", "create"], ["chat", "completions", "parse"], ["chat", "completions", "stream"])
+LANGCHAIN_SYSTEM = (".SystemMessage", ".SystemMessagePromptTemplate.from_template")
+
+
+def _system_contents(messages: ast.expr | None) -> Iterator[ast.expr]:
+    """`[{"role": "system", "content": X}]` or LangChain's `[("system", X)]` -> X."""
+    if not isinstance(messages, ast.List | ast.Tuple):
+        return
+    for item in messages.elts:
+        if isinstance(item, ast.Dict):
+            fields = {_str_value(k): v for k, v in zip(item.keys, item.values, strict=True) if k is not None}
+            if _str_value(fields.get("role")) in SYSTEM_ROLES and "content" in fields:
+                yield fields["content"]
+        elif isinstance(item, ast.Tuple) and len(item.elts) == 2 and _str_value(item.elts[0]) in SYSTEM_ROLES:
+            yield item.elts[1]
+
+
+def _prompt_sinks(m: Module, fn: Function, call: ast.Call) -> Iterator[tuple[ast.expr, str]]:
+    """(value, where) for every instruction-level argument of an LLM call."""
+    attrs = _chain(call.func)[1]
+    name = m.qualname(call.func) or ""
+    if attrs[-2:] in (["messages", "create"], ["messages", "stream"]) and (v := _kwarg(call, "system")):
+        yield v, "`system=`"
+    if attrs[-3:] in CHAT_CALLS:
+        messages = _kwarg(call, "messages")
+        if isinstance(messages, ast.Name):
+            messages = _last_assignment(fn, messages.id, call.lineno)
+        yield from ((v, "a system message") for v in _system_contents(messages))
+    if attrs[-2:] == ["responses", "create"] and (v := _kwarg(call, "instructions")):
+        yield v, "`instructions=`"
+    if v := _kwarg(call, "system_instruction"):
+        yield v, "`system_instruction=`"
+    langchain = name.startswith("langchain")
+    if langchain and name.endswith(LANGCHAIN_SYSTEM) and (v := _kwarg(call, "content") or next(iter(call.args), None)):
+        yield v, f"`{name.rsplit('.', 1)[-1]}`"
+    if langchain and name.endswith(".from_messages") and call.args:
+        yield from ((v, "a system message") for v in _system_contents(call.args[0]))
+
+
+def prompt_injection_sink(m: Module) -> Iterator[Hit]:
+    handlers = {id(f) for f in request_handlers(m)}
+    for fn in ast.walk(m.tree):
+        if not isinstance(fn, Function):
+            continue
+        body = list(_nodes(fn.body))
+        taint: Taint | None = None
+        for call in (n for n in body if isinstance(n, ast.Call)):
+            for value, where in _prompt_sinks(m, fn, call):
+                taint = taint or Taint(m, fn, id(fn) in handlers, body, external_text=True, clients=_clients(m, fn))
+                if not taint.tainted(value):
+                    continue
+                with_tools = _kwarg(call, "tools") is not None
+                yield Hit(
+                    RuleId.PROMPT_INJECTION_SINK,
+                    call,
+                    Severity.CRITICAL if with_tools else Severity.HIGH,
+                    0.75,
+                    f"Outside text (`{ast.unparse(value)[:60]}`) is put into {where}, where the model treats it "
+                    "as instructions: keep it in a user message"
+                    + (", and note this call also offers tools the injected text could invoke." if with_tools else "."),
+                )
+                break
+
+
 DETECTORS: tuple[Callable[[Module], Iterator[Hit]], ...] = (
     silent_exception,
     blocking_io_in_async,
@@ -1497,4 +1564,5 @@ DETECTORS: tuple[Callable[[Module], Iterator[Hit]], ...] = (
     mutable_shared_state,
     unsafe_deserialization,
     dead_or_shadowed_code,
+    prompt_injection_sink,
 )

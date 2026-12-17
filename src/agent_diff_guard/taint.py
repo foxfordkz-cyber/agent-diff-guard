@@ -1,7 +1,8 @@
 """Intra-procedural taint for ADG005 and ADG012: which expressions in one function carry outside text.
 
-Sources: the parameters of a request handler (as `frameworks.request_handlers` finds them) and the
-request object (`flask.request`, a parameter annotated `Request`/`HttpRequest`). Taint flows through
+Sources: the parameters of a request handler (as `frameworks.request_handlers` finds them), the
+request object (`flask.request`, a parameter annotated `Request`/`HttpRequest`) and, for ADG012 only,
+HTTP response bodies and vector-store search results. Taint flows through
 assignments, f-strings, `+`, `%`, `.format()`, `join`, containers, subscripts, attributes and any
 call that receives a tainted argument; `int()`, `float()`, `bool()`, `len()` and comparisons stop it.
 
@@ -43,6 +44,13 @@ CONSTANT_LIKE = {
 }
 NOT_INPUT_PREFIXES = ("sqlalchemy.", "fastapi.BackgroundTasks", "fastapi.Response", "starlette.responses.")
 CASTS = {"int", "float", "bool", "len", "builtins.int", "builtins.float", "builtins.bool", "builtins.len"}
+HTTP_PREFIXES = ("requests.", "httpx.", "aiohttp.", "urllib.request.", "urllib3.")
+SEARCHES = {
+    "similarity_search",
+    "similarity_search_with_score",
+    "max_marginal_relevance_search",
+    "get_relevant_documents",
+}
 ENUM_BASES = {"enum.Enum", "enum.IntEnum", "enum.StrEnum", "enum.Flag", "enum.IntFlag"}
 CONTAINER_WRITES = {"append", "extend", "insert", "add", "update", "setdefault", "appendleft"}
 
@@ -92,6 +100,8 @@ class Taint:
     fn: Function
     handler: bool
     body: list[ast.AST]  # the function's nodes, nested defs excluded
+    external_text: bool = False  # HTTP responses and vector-store results are sources too (ADG012)
+    clients: dict[str, str] = field(default_factory=dict)  # names bound to clients, from ADG008's `_clients`
     names: set[str] = field(default_factory=set)
     requests: set[str] = field(default_factory=set)
 
@@ -104,6 +114,7 @@ class Taint:
             elif self.handler and not (_is_dependency(self.m, default) or _not_input(self.m, arg.annotation, enums)):
                 self.names.add(arg.arg)
         self.names |= self.requests
+        self.clients = {k: v for k, v in self.clients.items() if v.startswith(HTTP_PREFIXES)}
         flows = list(_flows(self.body))
         changed = True
         while changed:
@@ -119,6 +130,18 @@ class Taint:
             return expr.id in self.requests or self.m.qualname(expr) == "flask.request"
         return False
 
+    def _is_external_read(self, call: ast.Call) -> bool:
+        if not self.external_text:
+            return False
+        if isinstance(call.func, ast.Attribute) and call.func.attr in SEARCHES:
+            return True
+        root = call.func
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if isinstance(root, ast.Name) and root.id in self.clients:
+            return True
+        return (self.m.qualname(call.func) or "").startswith(HTTP_PREFIXES)
+
     def tainted(self, expr: ast.AST | None) -> bool:
         if expr is None or isinstance(expr, ast.Constant | ast.Compare | ast.Lambda):
             return False
@@ -133,6 +156,8 @@ class Taint:
         if isinstance(expr, ast.Call):
             if self.m.qualname(expr.func) in CASTS:
                 return False
+            if self._is_external_read(expr):
+                return True
             receiver = expr.func.value if isinstance(expr.func, ast.Attribute) else None
             args = [*expr.args, *(k.value for k in expr.keywords)]
             return self.tainted(receiver) or any(self.tainted(a) for a in args)

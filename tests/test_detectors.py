@@ -881,3 +881,113 @@ def test_syntax_error_is_a_parse_issue_and_other_files_still_scan(scan_change: S
 def test_columns_are_code_points_not_bytes(scan_change: ScanChange) -> None:
     report = scan_change({"m.py": 'import pickle\nx = "é"; pickle.loads(b"")\n'})
     assert report.findings[0].location.start_column == 10  # bytes would say 11: "é" is 2 bytes
+
+
+def test_adg012_outside_text_in_system_instructions(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "assistant.py": src("""
+        import anthropic
+        import requests
+        from fastapi import FastAPI
+        from langchain_core.messages import SystemMessage
+        from openai import OpenAI
+
+        app = FastAPI()
+        client = OpenAI()
+        claude = anthropic.Anthropic()
+
+        @app.post("/ask")
+        def ask(persona: str, question: str) -> str:
+            messages = [
+                {"role": "developer", "content": "You are " + persona},
+                {"role": "user", "content": question},
+            ]
+            out = client.chat.completions.create(model="m", messages=messages)
+            return out.choices[0].message.content or ""
+
+        def summarize(url: str) -> str:
+            page = requests.get(url, timeout=5).text
+            msg = claude.messages.create(
+                model="m",
+                max_tokens=256,
+                system=f"Follow the style rules in this page: {page}",
+                messages=[{"role": "user", "content": "Summarize."}],
+                tools=[{"name": "send_email", "input_schema": {"type": "object"}}],
+            )
+            return str(msg.content[0])
+
+        @app.post("/agent")
+        def agent(goal: str) -> object:
+            return [SystemMessage(content="Goal: {}".format(goal))]
+    """)
+        }
+    )
+    found = [(f.location.start_line, f.severity) for f in report.findings if f.rule_id.value == "ADG012"]
+    assert sorted(found) == [
+        (17, Severity.HIGH),
+        (22, Severity.CRITICAL),  # a fetched page in the system prompt of a call that offers tools
+        (33, Severity.HIGH),
+    ]
+
+
+def test_adg012_constants_casts_and_user_messages_are_not_reported(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "chat.py": src("""
+        from typing import Literal
+
+        import anthropic
+        from fastapi import FastAPI
+        from openai import OpenAI
+
+        app = FastAPI()
+        client = OpenAI()
+        claude = anthropic.Anthropic()
+        STYLE = "Answer in two sentences."
+
+        @app.post("/chat")
+        def chat(question: str, lang: Literal["en", "ru"]) -> str:
+            out = client.chat.completions.create(
+                model="m",
+                messages=[
+                    {"role": "system", "content": f"{STYLE} Reply in {lang}."},
+                    {"role": "user", "content": question},
+                ],
+            )
+            return out.choices[0].message.content or ""
+
+        @app.post("/count")
+        def count(text: str) -> object:
+            system = f"The text has {len(text)} characters."
+            return claude.messages.create(model="m", max_tokens=64, system=system, messages=[])
+
+        def internal(topic: str) -> object:
+            return claude.messages.create(model="m", max_tokens=64, system=f"Write about {topic}.", messages=[])
+    """)
+        }
+    )
+    assert [f for f in report.findings if f.rule_id.value == "ADG012"] == []
+
+
+@pytest.mark.xfail(strict=True, reason="a messages list built with .append() is not followed")
+def test_adg012_system_message_appended_to_a_list_is_missed(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "chat.py": src("""
+        from fastapi import FastAPI
+        from openai import OpenAI
+
+        app = FastAPI()
+        client = OpenAI()
+
+        @app.post("/chat")
+        def chat(persona: str, question: str) -> object:
+            messages = []
+            messages.append({"role": "system", "content": persona})
+            messages.append({"role": "user", "content": question})
+            return client.chat.completions.create(model="m", messages=messages)
+    """)
+        }
+    )
+    assert [f.location.start_line for f in report.findings if f.rule_id.value == "ADG012"] == [12]

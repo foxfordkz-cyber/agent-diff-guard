@@ -140,5 +140,15 @@ RULES: dict[RuleId, RuleMeta] = {
             precision="high",
             security_severity=None,
         ),
+        RuleMeta(
+            id=RuleId.PROMPT_INJECTION_SINK,
+            name="prompt-injection-sink",
+            title="Untrusted text concatenated into a system prompt or tool instruction",
+            default_severity=Severity.HIGH,
+            security=True,
+            cwe=("CWE-1427",),
+            precision="medium",
+            security_severity="7.8",
+        ),
     ]
 }
