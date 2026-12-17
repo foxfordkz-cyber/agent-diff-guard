@@ -1,10 +1,13 @@
 """Each rule on real `git diff` output: positives, the false-positive guards from the spec, the
-diff-scope promise, and documented limits of the pass-1 logic."""
+diff-scope promise, and documented limits. A limit that a later version should fix is written as
+the correct expectation and marked `xfail(strict=True)`, so fixing it fails the test until the
+marker is removed."""
 
 from __future__ import annotations
 
 from textwrap import dedent
 
+import pytest
 from conftest import Repo, ScanChange, hits
 
 from agent_diff_guard.engine import MemorySource, scan
@@ -229,6 +232,104 @@ def test_adg006_secrets_redacted_and_placeholders_ignored(scan_change: ScanChang
     dumped = report.model_dump_json()
     assert secret not in dumped and secret[::-1] not in dumped
     assert f"<REDACTED len={len(secret)}>" in dumped
+
+
+def test_adg009_mutable_defaults(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "util.py": src("""
+        from collections import defaultdict, deque
+        from dataclasses import dataclass, field
+
+        def add(item, acc=[]):
+            acc.append(item)
+            return acc
+
+        def lookup(key, *, cache={}, seen=set(), q=deque()):
+            return cache.get(key)
+
+        def fine(a=None, b=(), c=frozenset(), d="x", e=0):
+            return a, b, c, d, e
+
+        @dataclass
+        class Bag:
+            items: list[str] = field(default_factory=list)
+    """)
+        }
+    )
+    assert hits(report) == [("ADG009", 4), ("ADG009", 8)]  # one finding per rule and line
+    by_line = {f.location.start_line: f.severity for f in report.findings}
+    assert by_line == {4: Severity.HIGH, 8: Severity.MEDIUM}  # `acc` is mutated and returned
+
+
+def test_adg009_default_on_an_unchanged_signature_is_out_of_scope(scan_change: ScanChange) -> None:
+    pre = {"util.py": "def f(key, cache={}):\n    return cache.get(key)\n"}
+    post = {"util.py": "def f(key, cache={}):\n    value = cache.get(key)\n    return value\n"}
+    assert hits(scan_change(post, pre)) == []
+
+
+def test_adg009_request_handlers_writing_module_state(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "api.py": src("""
+        from contextvars import ContextVar
+
+        from fastapi import Depends, FastAPI, Query
+        from flask import Flask
+
+        app = FastAPI()
+        web = Flask(__name__)
+        RECENT = []
+        current_user = None
+        request_user: ContextVar[str] = ContextVar("request_user")
+
+        def get_user(token: str = Query()):
+            global current_user
+            current_user = token
+            request_user.set(token)
+            return token
+
+        @app.get("/items")
+        def items(q: str = Query(), user=Depends(get_user)):
+            RECENT.append(q)
+            local = []
+            local.append(q)
+            return local
+
+        @web.route("/search")
+        def search():
+            RECENT[0] = "x"
+            return "ok"
+
+        def not_a_handler(q):
+            RECENT.append(q)
+    """)
+        }
+    )
+    assert hits(report) == [("ADG009", 14), ("ADG009", 20), ("ADG009", 27)]
+
+
+@pytest.mark.xfail(strict=True, reason="no call graph: a helper called from the handler is not followed")
+def test_adg009_write_through_a_helper_is_missed(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "api.py": src("""
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        SEEN = {}
+
+        def remember(key, value):
+            SEEN[key] = value
+
+        @app.get("/items/{key}")
+        def item(key: str):
+            remember(key, key)
+            return key
+    """)
+        }
+    )
+    assert hits(report) == [("ADG009", 11)]
 
 
 def test_adg010_unsafe_loaders(scan_change: ScanChange) -> None:

@@ -81,6 +81,16 @@ RULES: dict[RuleId, RuleMeta] = {
             security_severity="9.0",
         ),
         RuleMeta(
+            id=RuleId.MUTABLE_SHARED_STATE,
+            name="mutable-default-or-shared-state",
+            title="Mutable default argument or request data stored in module-level state",
+            default_severity=Severity.MEDIUM,
+            security=True,
+            cwe=("CWE-1188", "CWE-362"),
+            precision="high",
+            security_severity="6.5",
+        ),
+        RuleMeta(
             id=RuleId.UNSAFE_DESERIALIZATION,
             name="unsafe-deserialization-or-eval",
             title="eval/exec/pickle/unsafe YAML can execute attacker-controlled code",

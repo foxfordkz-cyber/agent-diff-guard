@@ -26,7 +26,7 @@ class Severity(StrEnum):
 
 
 class RuleId(StrEnum):
-    """Rules built in pass 1. ADG005, ADG007, ADG008, ADG009, ADG011 and ADG012 are specified in
+    """Rules built so far. ADG005, ADG007, ADG008, ADG011 and ADG012 are specified in
     ARCHITECTURE_SPEC.md but not implemented yet."""
 
     SILENT_EXCEPTION = "ADG001"
@@ -34,6 +34,7 @@ class RuleId(StrEnum):
     UNRESOLVABLE_IMPORT = "ADG003"
     SQL_INJECTION = "ADG004"
     HARDCODED_SECRET = "ADG006"  # noqa: S105 - a rule id, not a password
+    MUTABLE_SHARED_STATE = "ADG009"
     UNSAFE_DESERIALIZATION = "ADG010"
 
 

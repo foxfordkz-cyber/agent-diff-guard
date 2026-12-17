@@ -1,4 +1,4 @@
-"""The six pass-1 rules. Each detector is a pure function of one parsed module and yields Hits;
+"""The rules. Each detector is a pure function of one parsed module and yields Hits;
 the engine decides whether a hit touches an added line and turns it into a Finding.
 
 Detectors only use facts visible in the module's syntax tree: import aliases, literals, module
@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TypeGuard
 
+from agent_diff_guard.frameworks import Function, request_handlers
 from agent_diff_guard.models import RuleId, Severity
 from agent_diff_guard.project import ProjectContext
 
@@ -153,8 +154,8 @@ BLOCKING: dict[str, Severity] = {
 PATH_IO = {"read_text", "read_bytes", "write_text", "write_bytes", "open"}
 
 
-def _coroutine_body(fn: ast.AsyncFunctionDef) -> Iterator[ast.AST]:
-    """Nodes that run on the event loop: skips nested def/lambda/class bodies."""
+def _own_nodes(fn: Function) -> Iterator[ast.AST]:
+    """Nodes that run when `fn` runs: skips nested def/lambda/class bodies."""
     stack: list[ast.AST] = list(fn.body)
     while stack:
         node = stack.pop()
@@ -167,7 +168,7 @@ def blocking_io_in_async(m: Module) -> Iterator[Hit]:
     for fn in ast.walk(m.tree):
         if not isinstance(fn, ast.AsyncFunctionDef):
             continue
-        body = list(_coroutine_body(fn))
+        body = list(_own_nodes(fn))
         awaited = {id(n.value) for n in body if isinstance(n, ast.Await)}
         for call in body:
             if not isinstance(call, ast.Call) or id(call) in awaited:
@@ -426,6 +427,139 @@ def _secret_hit(lit: ast.Constant, where: str) -> Hit:
     )
 
 
+# --------------------------------------------------------------------------- ADG009
+
+MUTABLE_CALLS = {
+    "list",
+    "dict",
+    "set",
+    "bytearray",
+    "collections.defaultdict",
+    "collections.deque",
+    "collections.OrderedDict",
+    "collections.Counter",
+}
+MUTATORS = {
+    "append",
+    "extend",
+    "insert",
+    "update",
+    "setdefault",
+    "add",
+    "pop",
+    "popitem",
+    "remove",
+    "discard",
+    "clear",
+    "__setitem__",
+}
+
+
+def _is_mutable(m: Module, expr: ast.expr) -> bool:
+    if isinstance(expr, ast.List | ast.Dict | ast.Set | ast.ListComp | ast.DictComp | ast.SetComp):
+        return True
+    return isinstance(expr, ast.Call) and (m.qualname(expr.func) or "").removeprefix("builtins.") in MUTABLE_CALLS
+
+
+def _is_name(expr: ast.AST | None, name: str) -> bool:
+    return isinstance(expr, ast.Name) and expr.id == name
+
+
+def _defaults(fn: Function) -> Iterator[tuple[str, ast.expr]]:
+    positional = [*fn.args.posonlyargs, *fn.args.args]
+    with_default = positional[len(positional) - len(fn.args.defaults) :]
+    yield from ((a.arg, d) for a, d in zip(with_default, fn.args.defaults, strict=True))
+    yield from ((a.arg, d) for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults, strict=True) if d is not None)
+
+
+def _written_names(node: ast.AST) -> Iterator[tuple[ast.expr, ast.stmt]]:
+    """(target, statement) for every assignment, augmented assignment and `del` target."""
+    if isinstance(node, ast.Assign | ast.Delete):
+        for t in node.targets:
+            yield t, node
+    elif isinstance(node, ast.AugAssign | ast.AnnAssign) and (isinstance(node, ast.AugAssign) or node.value):
+        yield node.target, node
+
+
+def _mutated_name(node: ast.AST) -> str | None:
+    """`x` for a call like `x.append(...)`."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATORS:
+        return node.func.value.id if isinstance(node.func.value, ast.Name) else None
+    return None
+
+
+def _mutates_or_returns(nodes: list[ast.AST], name: str) -> bool:
+    for n in nodes:
+        if _mutated_name(n) == name or (isinstance(n, ast.Return | ast.Yield) and _is_name(n.value, name)):
+            return True
+        for target, stmt in _written_names(n):
+            if (isinstance(target, ast.Subscript) and _is_name(target.value, name)) or (
+                isinstance(stmt, ast.AugAssign) and _is_name(target, name)
+            ):
+                return True
+    return False
+
+
+def _mutable_defaults(m: Module) -> Iterator[Hit]:
+    for fn in ast.walk(m.tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        nodes = list(_own_nodes(fn))
+        for name, default in _defaults(fn):
+            if not _is_mutable(m, default):
+                continue
+            used = _mutates_or_returns(nodes, name)
+            yield Hit(
+                RuleId.MUTABLE_SHARED_STATE,
+                default,
+                Severity.HIGH if used else Severity.MEDIUM,
+                0.95,
+                f"Default `{name}={ast.unparse(default)}` is created once and shared by every call of `{fn.name}`"
+                + (", which mutates or returns it" if used else "")
+                + ": default to None and build a new value inside the function.",
+            )
+
+
+def _module_mutables(m: Module) -> set[str]:
+    names = set()
+    for stmt in m.tree.body:
+        if isinstance(stmt, ast.Assign | ast.AnnAssign) and stmt.value is not None and _is_mutable(m, stmt.value):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            names |= {t.id for t in targets if isinstance(t, ast.Name)}
+    return names
+
+
+def _shared_state_writes(fn: Function, mutables: set[str]) -> Iterator[tuple[ast.expr | ast.stmt, str]]:
+    nodes = list(_own_nodes(fn))
+    declared = {name for n in nodes if isinstance(n, ast.Global) for name in n.names}
+    params = {a.arg for a in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]}
+    local = params | {t.id for n in nodes for t, _ in _written_names(n) if isinstance(t, ast.Name)}
+    shared = (mutables - local) | declared
+    for n in nodes:
+        if (name := _mutated_name(n)) in shared and isinstance(n, ast.Call):
+            yield n, name
+        for target, stmt in _written_names(n):
+            if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id in shared:
+                yield stmt, target.value.id
+            elif isinstance(target, ast.Name) and target.id in declared:
+                yield stmt, target.id
+
+
+def mutable_shared_state(m: Module) -> Iterator[Hit]:
+    yield from _mutable_defaults(m)
+    mutables = _module_mutables(m)
+    for fn in request_handlers(m):
+        for node, name in _shared_state_writes(fn, mutables):
+            yield Hit(
+                RuleId.MUTABLE_SHARED_STATE,
+                node,
+                Severity.MEDIUM,
+                0.85,
+                f"`{fn.name}` handles a request and writes module-level `{name}`, which every request and "
+                "every user shares: keep per-request data on the request, in a ContextVar or in storage.",
+            )
+
+
 # --------------------------------------------------------------------------- ADG010
 
 ALWAYS_UNSAFE = {
@@ -491,5 +625,6 @@ DETECTORS: tuple[Callable[[Module], Iterator[Hit]], ...] = (
     unresolvable_import,
     sql_injection,
     hardcoded_secret,
+    mutable_shared_state,
     unsafe_deserialization,
 )
