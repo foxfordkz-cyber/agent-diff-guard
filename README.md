@@ -138,6 +138,40 @@ merge base stops the step with an error that asks for `fetch-depth: 0`.
 [`.github/workflows/adg.yml`](.github/workflows/adg.yml) runs this action (`uses: ./`) on this
 repository's own pull requests.
 
+### MCP server
+
+So a coding agent can check its own diff before it commits or opens a pull request. Needs the
+`mcp` extra (the official Python SDK, `mcp>=2.3,<3`):
+
+```bash
+pip install "agent-diff-guard[mcp] @ git+https://github.com/foxfordkz-cyber/agent-diff-guard"
+adg mcp --allow-root ~/code    # stdio; --allow-root is repeatable
+```
+
+Client config (Claude Code, Claude Desktop and others that take `mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "agent-diff-guard": { "command": "adg", "args": ["mcp", "--allow-root", "/home/me/code"] }
+  }
+}
+```
+
+Tools, all read-only and local:
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `scan_diff` | `repo_path`, and exactly one of `base_ref` (diff against `merge-base(base_ref, HEAD)`) or `diff_text` (a unified diff, at most 2,000,000 characters); `fail_on` (default `high`) | the same report as `adg scan --format json` |
+| `explain_rule` | `rule_id` | what the rule reports and does not report, severity, CWE tags, docs link |
+| `list_rules` | none | the rules this version implements |
+
+`repo_path` must resolve (symlinks included) inside an allowed root: the `--allow-root`
+directories, else `ADG_ALLOWED_ROOTS` (`:`-separated, `;` on Windows), else the directory the
+server started in. `base_ref` must match `^[\w./@^~][\w./@^~-]{0,199}$` and contain no `..`;
+git runs with a fixed argument list, never a shell. Paths inside a supplied diff must be relative
+and stay inside `repo_path`. Arguments a tool does not declare are rejected, not ignored.
+
 ## Evaluation
 
 `adg eval evals/dataset.json` on the 25 cases in [`evals/`](evals/), output of this commit:
@@ -205,7 +239,6 @@ byte for byte (checked in CI), and `--check` fails CI if any generated file drif
 None of this exists in the code yet; most of it is designed in
 [ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md).
 
-- MCP server (`mcp>=2.3,<3`) so an agent can audit its own diff before opening a PR.
 - Budgeted LLM verifier that can confirm or downgrade, never add, findings.
 - Request taint for ADG004/ADG010 severity, and calls followed across functions in the same
   module (taint through helpers, a call graph for ADG002).
