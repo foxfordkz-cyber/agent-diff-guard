@@ -12,11 +12,11 @@ import ast
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TypeGuard
 
-from agent_diff_guard.frameworks import Function, request_handlers
+from agent_diff_guard.frameworks import Function, module_bindings, request_handlers
 from agent_diff_guard.models import RuleId, Severity
 from agent_diff_guard.project import ProjectContext
 
@@ -154,9 +154,9 @@ BLOCKING: dict[str, Severity] = {
 PATH_IO = {"read_text", "read_bytes", "write_text", "write_bytes", "open"}
 
 
-def _own_nodes(fn: Function) -> Iterator[ast.AST]:
-    """Nodes that run when `fn` runs: skips nested def/lambda/class bodies."""
-    stack: list[ast.AST] = list(fn.body)
+def _nodes(roots: Iterable[ast.AST]) -> Iterator[ast.AST]:
+    """`roots` and every node under them, without entering nested def/lambda/class bodies."""
+    stack: list[ast.AST] = list(roots)
     while stack:
         node = stack.pop()
         yield node
@@ -168,7 +168,7 @@ def blocking_io_in_async(m: Module) -> Iterator[Hit]:
     for fn in ast.walk(m.tree):
         if not isinstance(fn, ast.AsyncFunctionDef):
             continue
-        body = list(_own_nodes(fn))
+        body = list(_nodes(fn.body))
         awaited = {id(n.value) for n in body if isinstance(n, ast.Await)}
         for call in body:
             if not isinstance(call, ast.Call) or id(call) in awaited:
@@ -427,6 +427,210 @@ def _secret_hit(lit: ast.Constant, where: str) -> Hit:
     )
 
 
+# --------------------------------------------------------------------------- ADG007
+
+DJANGO_TERMINAL = {
+    "get",
+    "first",
+    "last",
+    "count",
+    "exists",
+    "aggregate",
+    "update",
+    "delete",
+    "earliest",
+    "latest",
+    "in_bulk",
+    "get_or_create",
+    "update_or_create",
+}
+SA_EXECUTE = {"execute", "scalars", "scalar", "get", "query"}
+SA_SESSIONS = {
+    "sqlalchemy.orm.Session",
+    "sqlalchemy.orm.session.Session",
+    "sqlalchemy.orm.scoped_session",
+    "sqlalchemy.ext.asyncio.AsyncSession",
+    "sqlalchemy.ext.asyncio.async_scoped_session",
+}
+Loop = ast.For | ast.AsyncFor | ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
+
+
+def _chain(expr: ast.expr) -> tuple[ast.expr, list[str]]:
+    """`await A.objects.filter(x).count()` -> (Name A, ["objects", "filter", "count"])."""
+    attrs: list[str] = []
+    while True:
+        if isinstance(expr, ast.Call | ast.Await):
+            expr = expr.func if isinstance(expr, ast.Call) else expr.value
+        elif isinstance(expr, ast.Attribute):
+            attrs.append(expr.attr)
+            expr = expr.value
+        else:
+            return expr, attrs[::-1]
+
+
+def _names(node: ast.AST) -> set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
+def _django_models(m: Module) -> set[str]:
+    """Names imported from a `models` module (any level), and model classes defined here."""
+    found = set()
+    for node in ast.walk(m.tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "models":
+            found |= {a.asname or a.name for a in node.names}
+        elif isinstance(node, ast.ClassDef) and any(ast.unparse(b).endswith("models.Model") for b in node.bases):
+            found.add(node.name)
+    return found
+
+
+def _annotated_as(m: Module, annotation: ast.expr | None, types: set[str]) -> bool:
+    return annotation is not None and any(
+        m.qualname(n) in types for n in ast.walk(annotation) if isinstance(n, ast.Name | ast.Attribute)
+    )
+
+
+def _sessions(m: Module, fn: Function) -> set[str]:
+    """Names in `fn` that hold a SQLAlchemy session: by annotation, constructor or `with ... as`."""
+    found = {name for name, ctor in module_bindings(m).items() if ctor in SA_SESSIONS}
+    params = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
+    found |= {a.arg for a in params if _annotated_as(m, a.annotation, SA_SESSIONS)}
+    for n in _nodes(fn.body):
+        if (
+            isinstance(n, ast.AnnAssign)
+            and isinstance(n.target, ast.Name)
+            and _annotated_as(m, n.annotation, SA_SESSIONS)
+        ):
+            found.add(n.target.id)
+        elif isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and m.qualname(n.value.func) in SA_SESSIONS:
+            found |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+        elif isinstance(n, ast.withitem) and isinstance(n.optional_vars, ast.Name):
+            ctx = n.context_expr
+            if isinstance(ctx, ast.Call) and m.qualname(ctx.func) in SA_SESSIONS:
+                found.add(n.optional_vars.id)
+    return found
+
+
+def _loop_parts(loop: Loop) -> tuple[list[ast.AST], list[ast.expr], set[str]]:
+    """(nodes that run once per iteration, iterables, names bound by the loop itself)."""
+    if isinstance(loop, ast.For | ast.AsyncFor):
+        return list(_nodes(loop.body)), [loop.iter], _names(loop.target)
+    first, *rest = loop.generators
+    per_item: list[ast.AST] = [*first.ifs, *rest]
+    per_item += [loop.key, loop.value] if isinstance(loop, ast.DictComp) else [loop.elt]
+    return list(_nodes(per_item)), [first.iter], set().union(*(_names(g.target) for g in loop.generators))
+
+
+def _loop_dependent(nodes: list[ast.AST], bound: set[str]) -> set[str]:
+    """Loop targets plus names assigned, inside the loop, from something that depends on them."""
+    dependent = set(bound)
+    changed = True
+    while changed:
+        changed = False
+        for n in nodes:
+            pairs: list[tuple[ast.AST, ast.AST]] = []
+            if isinstance(n, ast.Assign):
+                pairs = [(t, n.value) for t in n.targets]
+            elif isinstance(n, ast.AnnAssign | ast.AugAssign | ast.NamedExpr) and n.value is not None:
+                pairs = [(n.target, n.value)]
+            elif isinstance(n, ast.For | ast.AsyncFor | ast.comprehension):
+                pairs = [(n.target, n.iter)]
+            for target, value in pairs:
+                new = _names(target) - dependent
+                if new and _names(value) & dependent:
+                    dependent |= new
+                    changed = True
+    return dependent
+
+
+def _is_batched(call: ast.expr, dependent: set[str]) -> bool:
+    """`filter(id__in=chunk)` or `.in_(chunk)`: one query per batch, not per row."""
+    for n in ast.walk(call):
+        if isinstance(n, ast.Call):
+            if any((k.arg or "").endswith("__in") and _names(k.value) & dependent for k in n.keywords):
+                return True
+            if (
+                isinstance(n.func, ast.Attribute)
+                and n.func.attr == "in_"
+                and any(_names(a) & dependent for a in n.args)
+            ):
+                return True
+    return False
+
+
+def _query_calls(nodes: list[ast.AST], models: set[str], sessions: set[str]) -> Iterator[ast.expr]:
+    """Outermost calls of each method chain that runs a query: a Django terminal method on
+    `Model.objects...`, a related manager `obj.<name>_set...`, or a SQLAlchemy session method."""
+    receivers = set()
+    for n in nodes:
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            inner = n.func.value.value if isinstance(n.func.value, ast.Await) else n.func.value
+            receivers.add(id(inner))
+    for n in nodes:
+        if not isinstance(n, ast.Call) or id(n) in receivers:
+            continue
+        root, attrs = _chain(n)
+        if not isinstance(root, ast.Name) or not attrs:
+            continue
+        django = root.id in models and attrs[0] == "objects" and attrs[-1] in DJANGO_TERMINAL
+        related = len(attrs) > 1 and attrs[0].endswith("_set")
+        if django or related or (root.id in sessions and attrs[0] in SA_EXECUTE):
+            yield n
+
+
+def _queryset_iterations(nodes: list[ast.AST], models: set[str]) -> Iterator[ast.expr]:
+    """`for x in Model.objects.filter(...)` and `list(Model.objects...)`: iteration runs the query."""
+    for n in nodes:
+        candidates: list[ast.expr] = []
+        if isinstance(n, ast.For | ast.AsyncFor | ast.comprehension):
+            candidates = [n.iter]
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "list" and n.args:
+            candidates = [n.args[0]]
+        for c in candidates:
+            root, attrs = _chain(c)
+            if isinstance(root, ast.Name) and root.id in models and attrs[:1] == ["objects"]:
+                yield c
+
+
+def _is_small_literal(expr: ast.expr) -> bool:
+    return isinstance(expr, ast.Tuple | ast.List | ast.Set) and len(expr.elts) <= 5
+
+
+def _iterates_all(expr: ast.expr) -> bool:
+    return _chain(expr)[1][-1:] == ["all"]
+
+
+def orm_query_in_loop(m: Module) -> Iterator[Hit]:
+    models = _django_models(m)
+    handlers = {id(fn) for fn in request_handlers(m)}
+    reported: set[int] = set()
+    for fn in ast.walk(m.tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        sessions = _sessions(m, fn)
+        for loop in _nodes(fn.body):
+            if not isinstance(loop, Loop):
+                continue
+            nodes, iterables, bound = _loop_parts(loop)
+            if any(_is_small_literal(i) for i in iterables):
+                continue
+            dependent = _loop_dependent(nodes, bound)
+            unbounded = id(fn) in handlers and any(_iterates_all(i) for i in iterables)
+            queries = [*_query_calls(nodes, models, sessions), *_queryset_iterations(nodes, models)]
+            for q in queries:
+                if id(q) in reported or not _names(q) & dependent or _is_batched(q, dependent):
+                    continue
+                reported.add(id(q))
+                yield Hit(
+                    RuleId.ORM_QUERY_IN_LOOP,
+                    q,
+                    Severity.HIGH if unbounded else Severity.MEDIUM,
+                    0.85,
+                    f"`{ast.unparse(q)[:80]}` runs one query per item of `{ast.unparse(iterables[0])[:60]}` (N+1): "
+                    "load the rows in one query before the loop (`__in` / `.in_()`, `select_related`, "
+                    "`prefetch_related`, `selectinload`).",
+                )
+
+
 # --------------------------------------------------------------------------- ADG009
 
 MUTABLE_CALLS = {
@@ -504,7 +708,7 @@ def _mutable_defaults(m: Module) -> Iterator[Hit]:
     for fn in ast.walk(m.tree):
         if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
-        nodes = list(_own_nodes(fn))
+        nodes = list(_nodes(fn.body))
         for name, default in _defaults(fn):
             if not _is_mutable(m, default):
                 continue
@@ -530,7 +734,7 @@ def _module_mutables(m: Module) -> set[str]:
 
 
 def _shared_state_writes(fn: Function, mutables: set[str]) -> Iterator[tuple[ast.expr | ast.stmt, str]]:
-    nodes = list(_own_nodes(fn))
+    nodes = list(_nodes(fn.body))
     declared = {name for n in nodes if isinstance(n, ast.Global) for name in n.names}
     params = {a.arg for a in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]}
     local = params | {t.id for n in nodes for t, _ in _written_names(n) if isinstance(t, ast.Name)}
@@ -625,6 +829,7 @@ DETECTORS: tuple[Callable[[Module], Iterator[Hit]], ...] = (
     unresolvable_import,
     sql_injection,
     hardcoded_secret,
+    orm_query_in_loop,
     mutable_shared_state,
     unsafe_deserialization,
 )

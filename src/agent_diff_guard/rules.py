@@ -81,6 +81,16 @@ RULES: dict[RuleId, RuleMeta] = {
             security_severity="9.0",
         ),
         RuleMeta(
+            id=RuleId.ORM_QUERY_IN_LOOP,
+            name="orm-query-in-loop",
+            title="ORM query executed once per loop iteration (N+1)",
+            default_severity=Severity.MEDIUM,
+            security=False,
+            cwe=("CWE-1073",),
+            precision="medium",
+            security_severity=None,
+        ),
+        RuleMeta(
             id=RuleId.MUTABLE_SHARED_STATE,
             name="mutable-default-or-shared-state",
             title="Mutable default argument or request data stored in module-level state",

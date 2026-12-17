@@ -234,6 +234,104 @@ def test_adg006_secrets_redacted_and_placeholders_ignored(scan_change: ScanChang
     assert f"<REDACTED len={len(secret)}>" in dumped
 
 
+def test_adg007_queries_that_depend_on_the_loop_item(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "shop/models.py": "",
+            "shop/export.py": src("""
+        from sqlalchemy import select
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        from shop.models import Customer, Order
+
+        def rows(order_ids):
+            out = []
+            for order in Order.objects.filter(id__in=order_ids):
+                cid = order.customer_id
+                customer = Customer.objects.get(pk=cid)
+                lines = order.lineitem_set.count()
+                for tag in Customer.objects.filter(pk=cid).values_list("tag", flat=True):
+                    out.append((customer, lines, tag))
+            return out
+
+        def counts(ids):
+            return {i: Order.objects.filter(customer_id=i).count() for i in ids}
+
+        async def totals(session: AsyncSession, ids):
+            return [await session.scalar(select(Order.total).where(Order.id == i)) for i in ids]
+    """),
+        }
+    )
+    assert hits(report) == [("ADG007", 10), ("ADG007", 11), ("ADG007", 12), ("ADG007", 17), ("ADG007", 20)]
+    assert {f.severity for f in report.findings} == {Severity.MEDIUM}
+
+
+def test_adg007_batched_invariant_and_literal_loops_are_not_reported(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "shop/models.py": "",
+            "shop/report.py": src("""
+        from itertools import batched
+
+        from sqlalchemy import select
+        from sqlalchemy.orm import Session
+
+        from shop.models import Order
+
+        def report(session: Session, ids):
+            for chunk in batched(ids, 500):
+                session.scalars(select(Order).where(Order.id.in_(chunk))).all()
+                Order.objects.filter(id__in=chunk).update(seen=True)
+            for status in ("new", "paid", "shipped"):
+                session.scalar(select(Order).where(Order.status == status))
+            for _ in range(3):
+                Order.objects.count()
+            for order in session.scalars(select(Order)):
+                order.total = sum(item.price for item in order.items)
+    """),
+        }
+    )
+    assert hits(report) == []
+
+
+def test_adg007_unbounded_all_in_a_route_is_high(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "shop/models.py": "",
+            "shop/views.py": src("""
+        from fastapi import FastAPI
+
+        from shop.models import Customer, Order
+
+        app = FastAPI()
+
+        @app.get("/orders")
+        def orders():
+            return [Customer.objects.get(pk=o.customer_id) for o in Order.objects.all()]
+    """),
+        }
+    )
+    assert [(f.rule_id.value, f.location.start_line, f.severity) for f in report.findings] == [
+        ("ADG007", 9, Severity.HIGH)
+    ]
+
+
+@pytest.mark.xfail(strict=True, reason="lazy relationship loads need model introspection (spec: deferred to v2)")
+def test_adg007_lazy_relationship_access_is_missed(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "shop/models.py": "",
+            "shop/names.py": src("""
+        from shop.models import Order
+
+        def names():
+            return [o.customer.name for o in Order.objects.all()]
+    """),
+        }
+    )
+    assert hits(report) == [("ADG007", 4)]
+
+
 def test_adg009_mutable_defaults(scan_change: ScanChange) -> None:
     report = scan_change(
         {
