@@ -30,6 +30,7 @@ class Hunk:
     new_start: int
     new_len: int
     added: tuple[int, ...]  # post-image line numbers of '+' lines
+    old_lines: tuple[str, ...]  # pre-image text of the hunk: its context and '-' lines, in order
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +44,21 @@ class FileDiff:
     @property
     def added_lines(self) -> frozenset[int]:
         return frozenset(n for h in self.hunks for n in h.added)
+
+    def pre_image(self, post: str) -> str | None:
+        """The base version, rebuilt from the post-image and the hunks. None for an added file."""
+        if self.status == "added":
+            return None
+        lines = post.splitlines()
+        out: list[str] = []
+        pos = 0
+        for h in self.hunks:
+            first = h.new_start - 1 if h.new_len else h.new_start  # `+2,0` means "after line 2"
+            out += lines[pos:first]
+            out += h.old_lines
+            pos = first + h.new_len
+        out += lines[pos:]
+        return "\n".join(out) + "\n"
 
 
 def _unquote(raw: str) -> str:
@@ -155,6 +171,7 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
     new_len = int(m.group(4)) if m.group(4) is not None else 1
     old_left, new_left, new_no = old_len, new_len, new_start
     added: list[int] = []
+    old_lines: list[str] = []
     i += 1
     while old_left > 0 or new_left > 0:
         if i >= len(lines):
@@ -162,8 +179,10 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
         body = lines[i]
         tag = body[:1]
         if tag in (" ", ""):  # some tools strip the space of an empty context line
+            old_lines.append(body[1:])
             old_left, new_left, new_no = old_left - 1, new_left - 1, new_no + 1
         elif tag == "-":
+            old_lines.append(body[1:])
             old_left -= 1
         elif tag == "+":
             added.append(new_no)
@@ -179,5 +198,5 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
         next_file = lines[i].startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")
         if not next_file:
             raise DiffParseError(i + 1, "hunk has more lines than its header declares")
-    cur.hunks.append(Hunk(old_start, old_len, new_start, new_len, tuple(added)))
+    cur.hunks.append(Hunk(old_start, old_len, new_start, new_len, tuple(added), tuple(old_lines)))
     return i
