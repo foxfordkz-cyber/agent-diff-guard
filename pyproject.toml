@@ -8,7 +8,12 @@ version = "0.1.0"
 description = "Deterministic AST checks for bugs AI coding agents introduce in pull requests"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.9"]
+dependencies = [
+  "pydantic>=2.9",
+  # only used to locate statements in files CPython's ast rejects (recovery.py)
+  "tree-sitter>=0.23",
+  "tree-sitter-python>=0.23",
+]
 classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
@@ -44,6 +49,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S"]
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S603", "S607"]
 "evals/build_dataset.py" = ["E501"]
+"evals/real/run.py" = ["S603", "S607"]
 
 [tool.mypy]
 strict = true

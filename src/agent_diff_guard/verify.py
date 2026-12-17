@@ -46,7 +46,7 @@ C_MIN = 0.30
 C_AUTO = 0.90
 C_ALWAYS_MAX = 0.97
 WEIGHT = {Severity.CRITICAL: 8, Severity.HIGH: 4, Severity.MEDIUM: 2, Severity.LOW: 0, Severity.INFO: 0}
-# Spec section 3, "LLM verify" column. Keyed by id string: some of these rules are not built yet.
+# Spec section 3, "LLM verify" column.
 NEVER = frozenset({"ADG003"})
 ALWAYS_IF_BUDGET = frozenset({"ADG005", "ADG012"})
 
