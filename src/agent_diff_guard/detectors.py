@@ -14,6 +14,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import TypeGuard
 
 from agent_diff_guard.frameworks import Function, module_bindings, request_handlers
@@ -823,6 +824,199 @@ def unsafe_deserialization(m: Module) -> Iterator[Hit]:
                 yield Hit(RuleId.UNSAFE_DESERIALIZATION, call, Severity.HIGH, 0.9, reason + ".")
 
 
+# --------------------------------------------------------------------------- ADG011
+
+Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+EXITS = {"sys.exit", "os._exit", "exit", "quit", "builtins.exit", "builtins.quit"}
+NONE_COMPATIBLE = {
+    "None",
+    "Any",
+    "object",
+    "typing.Any",
+    "typing.NoReturn",
+    "typing.Never",
+    "typing_extensions.Never",
+    "typing_extensions.NoReturn",
+}
+DECLARATION_DECORATORS = {"typing.overload", "typing_extensions.overload", "abc.abstractmethod"}
+ABSTRACT_BASES = {"abc.ABC", "typing.Protocol", "typing_extensions.Protocol"}
+PAIRED_ACCESSORS = {"setter", "getter", "deleter", "register"}  # property parts, singledispatch
+
+
+def _statement_lists(tree: ast.AST) -> Iterator[list[ast.stmt]]:
+    for node in ast.walk(tree):
+        for name in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, name, None)
+            if isinstance(stmts, list) and stmts and isinstance(stmts[0], ast.stmt):
+                yield stmts
+
+
+def _without_docstring(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+    first = fn.body[0]
+    return fn.body[1:] if isinstance(first, ast.Expr) and _is_str(first.value) else fn.body
+
+
+def _raises_not_implemented(s: ast.stmt) -> bool:
+    if not isinstance(s, ast.Raise) or s.exc is None:
+        return False
+    exc = s.exc.func if isinstance(s.exc, ast.Call) else s.exc
+    return isinstance(exc, ast.Name) and exc.id == "NotImplementedError"
+
+
+def _is_empty(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Body is only a docstring, `pass` or `...`: calling it returns None."""
+    return all(
+        isinstance(s, ast.Pass) or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+        for s in _without_docstring(fn)
+    )
+
+
+def _is_stub(fn: Definition) -> bool:
+    """Empty, or only `raise NotImplementedError` / `return <constant>` after an optional docstring."""
+    if isinstance(fn, ast.ClassDef):
+        return False
+    return _is_empty(fn) or all(
+        _raises_not_implemented(s)
+        or (isinstance(s, ast.Return) and (s.value is None or isinstance(s.value, ast.Constant)))
+        for s in _without_docstring(fn)
+    )
+
+
+def _declares(m: Module, fn: Definition) -> bool:
+    """@overload, @abstractmethod, or a property/singledispatch accessor: not a real redefinition."""
+    for d in fn.decorator_list:
+        target = d.func if isinstance(d, ast.Call) else d
+        if m.qualname(target) in DECLARATION_DECORATORS or (
+            isinstance(target, ast.Attribute) and target.attr in PAIRED_ACCESSORS
+        ):
+            return True
+    return False
+
+
+def _returns_value(m: Module, annotation: ast.expr | None) -> bool:
+    """True when the return annotation excludes None (`-> float`, `-> dict[str, object]`)."""
+    if annotation is None:
+        return False
+    if (text := _str_value(annotation)) is not None:
+        try:
+            annotation = ast.parse(text, mode="eval").body
+        except SyntaxError:
+            return False
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        return _returns_value(m, annotation.left) and _returns_value(m, annotation.right)
+    if isinstance(annotation, ast.Subscript) and m.qualname(annotation.value) in ("typing.Union", "typing.Optional"):
+        members = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
+        return m.qualname(annotation.value) == "typing.Union" and all(_returns_value(m, e) for e in members)
+    if isinstance(annotation, ast.Constant):
+        return annotation.value is not None
+    return m.qualname(annotation) not in NONE_COMPATIBLE
+
+
+def _shadowing(m: Module, stmts: list[ast.stmt]) -> Iterator[Hit]:
+    first: dict[str, Definition] = {}
+    for s in stmts:
+        if not isinstance(s, Definition):
+            continue
+        earlier = first.get(s.name)
+        first[s.name] = s
+        if earlier is None or _declares(m, s) or _declares(m, earlier):
+            continue
+        stub_over_real = _is_stub(s) and not _is_stub(earlier)
+        yield Hit(
+            RuleId.DEAD_OR_SHADOWED_CODE,
+            s,
+            Severity.HIGH if stub_over_real else Severity.MEDIUM,
+            0.9,
+            f"`{s.name}` is defined again here and replaces the definition on line {earlier.lineno}"
+            + (", which has a real body, with a stub" if stub_over_real else "")
+            + ": delete or rename one of them.",
+        )
+
+
+def _class_methods(classes: dict[str, ast.ClassDef], name: str, seen: frozenset[str] = frozenset()) -> set[str]:
+    """Methods of a module class and of its bases that are classes in the same module."""
+    cls = classes[name]
+    methods = {s.name for s in cls.body if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef)}
+    for b in cls.bases:
+        if isinstance(b, ast.Name) and b.id in classes and b.id not in seen:
+            methods |= _class_methods(classes, b.id, seen | {name})
+    return methods
+
+
+def _abstract_class(m: Module, cls: ast.ClassDef) -> bool:
+    bases = [b.value if isinstance(b, ast.Subscript) else b for b in cls.bases]  # Protocol[T]
+    return any(m.qualname(b) in ABSTRACT_BASES for b in bases) or any(k.arg == "metaclass" for k in cls.keywords)
+
+
+def _stubs(m: Module) -> Iterator[Hit]:
+    """Concrete functions that cannot work: an empty body under a return annotation that excludes
+    None, or `raise NotImplementedError` overriding a method of a base class in this module."""
+    classes = {c.name: c for c in m.tree.body if isinstance(c, ast.ClassDef)}
+    owners: dict[int, ast.ClassDef] = {
+        id(s): c for c in ast.walk(m.tree) if isinstance(c, ast.ClassDef) for s in c.body
+    }
+    for fn in ast.walk(m.tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or _declares(m, fn):
+            continue
+        owner = owners.get(id(fn))
+        if owner is not None and _abstract_class(m, owner):
+            continue
+        if fn.returns is not None and _is_empty(fn) and _returns_value(m, fn.returns):
+            reason = f"is annotated `-> {ast.unparse(fn.returns)}` but its body is empty, so it returns None"
+        elif _is_stub(fn) and owner is not None and owner.name in classes:
+            inherited = set().union(
+                *(_class_methods(classes, b.id) for b in owner.bases if isinstance(b, ast.Name) and b.id in classes)
+            )
+            if fn.name not in inherited:
+                continue
+            reason = "overrides a base-class method with a stub, so every call on this class fails"
+        else:
+            continue
+        yield Hit(
+            RuleId.DEAD_OR_SHADOWED_CODE,
+            fn,
+            Severity.MEDIUM,
+            0.85,
+            f"`{fn.name}` {reason}: implement it or remove the placeholder.",
+        )
+
+
+def _ends_block(m: Module, s: ast.stmt) -> bool:
+    if isinstance(s, ast.Return | ast.Raise | ast.Continue | ast.Break):
+        return True
+    return isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and m.qualname(s.value.func) in EXITS
+
+
+def _unreachable(m: Module, stmts: list[ast.stmt]) -> Iterator[Hit]:
+    for before, s in pairwise(stmts):
+        if not _ends_block(m, before):
+            continue
+        if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Yield | ast.YieldFrom)):  # `return; yield`
+            yield _dead_hit(s, f"the `{ast.unparse(before).splitlines()[0][:60]}` above always leaves this block")
+        break
+    for s in stmts:
+        if isinstance(s, ast.If | ast.While) and isinstance(s.test, ast.Constant) and not s.test.value:
+            yield _dead_hit(s.body[0], f"`{ast.unparse(s.test)}` is always false")
+
+
+def _dead_hit(dead: ast.stmt, why: str) -> Hit:
+    has_call = any(isinstance(n, ast.Call) for n in ast.walk(dead))
+    return Hit(
+        RuleId.DEAD_OR_SHADOWED_CODE,
+        dead,
+        Severity.MEDIUM if has_call else Severity.LOW,
+        0.95,
+        f"Unreachable code: {why}.",
+    )
+
+
+def dead_or_shadowed_code(m: Module) -> Iterator[Hit]:
+    for stmts in _statement_lists(m.tree):
+        yield from _shadowing(m, stmts)
+        yield from _unreachable(m, stmts)
+    yield from _stubs(m)
+
+
 DETECTORS: tuple[Callable[[Module], Iterator[Hit]], ...] = (
     silent_exception,
     blocking_io_in_async,
@@ -832,4 +1026,5 @@ DETECTORS: tuple[Callable[[Module], Iterator[Hit]], ...] = (
     orm_query_in_loop,
     mutable_shared_state,
     unsafe_deserialization,
+    dead_or_shadowed_code,
 )

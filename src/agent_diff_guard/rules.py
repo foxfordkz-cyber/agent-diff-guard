@@ -110,5 +110,15 @@ RULES: dict[RuleId, RuleMeta] = {
             precision="high",
             security_severity="9.3",
         ),
+        RuleMeta(
+            id=RuleId.DEAD_OR_SHADOWED_CODE,
+            name="dead-or-shadowed-code",
+            title="Unreachable code or a later stub definition shadowing a real one",
+            default_severity=Severity.MEDIUM,
+            security=False,
+            cwe=("CWE-561",),
+            precision="high",
+            security_severity=None,
+        ),
     ]
 }

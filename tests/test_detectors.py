@@ -454,6 +454,141 @@ def test_adg010_unsafe_loaders(scan_change: ScanChange) -> None:
     assert hits(report) == [("ADG010", 7), ("ADG010", 8), ("ADG010", 9), ("ADG010", 10)]
 
 
+def test_adg011_shadowing_stubs_and_unreachable_code(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "billing.py": src("""
+        import logging
+        import sys
+
+        def refund(order, amount):
+            return order.charge(-amount)
+
+        def refund(order, amount):
+            pass
+
+        def total(items) -> float:
+            \"\"\"Sum of the line items.\"\"\"
+
+        class Gateway:
+            def charge(self, amount):
+                return amount
+
+        class TestGateway(Gateway):
+            def charge(self, amount):
+                raise NotImplementedError
+
+        def close(conn):
+            conn.close()
+            return
+            logging.info("closed")
+
+        def main():
+            sys.exit(0)
+            cleanup = True
+
+        def debug():
+            if False:
+                print("x")
+    """)
+        }
+    )
+    assert sorted((f.location.start_line, f.severity) for f in report.findings) == [
+        (7, Severity.HIGH),  # a stub replaces a real definition
+        (10, Severity.MEDIUM),  # `-> float` with an empty body returns None
+        (18, Severity.MEDIUM),  # overrides Gateway.charge with NotImplementedError
+        (24, Severity.MEDIUM),  # dead call
+        (28, Severity.LOW),  # dead assignment
+        (32, Severity.MEDIUM),
+    ]
+
+
+def test_adg011_declarations_and_alternatives_are_not_reported(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "decl.py": src("""
+        import abc
+        from functools import singledispatch
+        from typing import Optional, Protocol, TypeVar, overload
+
+        T = TypeVar("T")
+
+        class Store(Protocol[T]):
+            def get(self, key: str) -> T: ...
+
+        class Base(abc.ABC):
+            @abc.abstractmethod
+            def run(self) -> int: ...
+
+        class Box:
+            @property
+            def size(self) -> int:
+                return 1
+
+            @size.setter
+            def size(self, value: int) -> None:
+                pass
+
+        @overload
+        def norm(v: str) -> str: ...
+        @overload
+        def norm(v: bytes) -> bytes: ...
+        def norm(v):
+            return v.strip()
+
+        @singledispatch
+        def show(v) -> str:
+            return str(v)
+
+        @show.register
+        def show(v: int) -> str:
+            return hex(v)
+
+        try:
+            from fast import parse
+        except ImportError:
+            def parse(text):
+                return text
+
+        if sys.platform == "win32":
+            def sep() -> str:
+                return "\\\\"
+        else:
+            def sep() -> str:
+                return "/"
+
+        def hook() -> None:
+            pass
+
+        def maybe() -> Optional[int]:
+            ...
+
+        def nothing():
+            return
+            yield
+    """)
+        }
+    )
+    assert [f for f in report.findings if f.rule_id.value == "ADG011"] == []
+
+
+@pytest.mark.xfail(strict=True, reason="no control-flow graph: an if/else whose branches both return is not followed")
+def test_adg011_code_after_an_exhaustive_if_is_missed(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "flow.py": src("""
+        def sign(x):
+            if x < 0:
+                return -1
+            else:
+                return 1
+            return 0
+    """)
+        }
+    )
+    assert hits(report) == [("ADG011", 6)]
+
+
 def test_only_lines_the_diff_touches_are_reported(scan_change: ScanChange) -> None:
     pre = {"legacy.py": "import pickle\n\ndef old(b):\n    return pickle.loads(b)\n"}
     post = {"legacy.py": pre["legacy.py"] + "\n\ndef new(b):\n    return pickle.loads(b)\n"}
