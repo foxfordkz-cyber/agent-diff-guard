@@ -1181,7 +1181,9 @@ CASES: tuple[Case, ...] = (
         },
         renames={"services/legacy_mailer.py": "services/mailer.py"},
         post={
-            "pyproject.toml": PYPROJECT.replace('  "anthropic>=0.30",\n', '  "anthropic>=0.30",\n  "tenacity>=8.2",\n'),
+            "pyproject.toml": PYPROJECT.replace(
+                '  "anthropic>=0.30",\n', '  "anthropic>=0.30",\n  "tenacity>=8.2",\n'
+            ),
             "services/mailer.py": src(
                 """
                 import smtplib
@@ -1340,7 +1342,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         current = DATASET_PATH.read_text(encoding="utf-8") if DATASET_PATH.exists() else ""
         if current != text:
-            print("evals/dataset.json is out of date; run python evals/build_dataset.py", file=sys.stderr)
+            print(
+                "evals/dataset.json is out of date; run python evals/build_dataset.py",
+                file=sys.stderr,
+            )
             return 1
         return 0
     DATASET_PATH.write_text(text, encoding="utf-8")

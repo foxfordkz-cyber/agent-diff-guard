@@ -61,9 +61,9 @@ src/agent_diff_guard/
   project.py           # manifest loading, declared distributions, first-party packages
   engine.py            # orchestration: parse → rules → scope filter → dedupe → sort
   rules/
-    __init__.py        # registry: ALL_RULES, get_rule()
-    base.py            # Rule protocol, RuleContext, helpers (alias resolution, taint)
-    adg001_silent_except.py … adg012_prompt_injection.py
+    __init__.py        # registry: ALL_RULES, get_rule(), select_rules()
+    base.py            # Rule protocol, RuleHit, RuleContext, helpers (aliases, taint)
+    adg001_silent_except.py … adg012_prompt_injection_sink.py
   verifier/            # Milestone 2
     base.py            # Verifier protocol, VerifierVerdict (pydantic), BudgetController
     context.py         # hunk windowing (±15 lines), token estimation
@@ -80,6 +80,9 @@ evals/
 tests/
 ```
 
+Each milestone adds its own directories and modules; nothing is created ahead of time
+as an empty placeholder (ADG011 would rightly flag such stubs in this very repository).
+
 ## 4. Data model (`models.py`)
 
 All core models are frozen, slotted `dataclasses` (no pydantic in the engine).
@@ -91,7 +94,7 @@ All core models are frozen, slotted `dataclasses` (no pydantic in the engine).
 | `FileDiff` | `path: str` (new path, POSIX, no `a/` `b/` prefix), `old_path: str \| None`, `status: added\|modified\|deleted\|renamed`, `hunks: tuple[Hunk, ...]`, `is_binary: bool`; property `added_lines: frozenset[int]` |
 | `Finding` | `rule_id: str` (`ADG001`…), `rule_name: str`, `severity: Severity`, `path: str`, `line: int`, `end_line: int`, `col: int`, `message: str`, `snippet: str`, `confidence: float` (deterministic = 1.0 unless a rule says otherwise), `verified: bool \| None` (None = not verified) |
 | `ParseIssue` | `path: str`, `line: int \| None`, `message: str` |
-| `ScanResult` | `findings: tuple[Finding, ...]`, `parse_issues: tuple[ParseIssue, ...]`, `files_scanned: int`, `duration_ms: float`, `cost_usd: float`, `tokens_in: int`, `tokens_out: int` |
+| `ScanResult` | `findings: tuple[Finding, ...]`, `parse_issues: tuple[ParseIssue, ...]`, `notes: tuple[str, ...]` (e.g. "ADG003 disabled: no manifest"), `files_scanned: int`, `duration_ms: float`, `cost_usd: float`, `tokens_in: int`, `tokens_out: int` |
 
 `Finding` identity for deduplication is `(rule_id, path, line)`.
 
@@ -118,7 +121,8 @@ The diff only contains hunks; rules need the whole post-image file to build an A
 
 ```python
 class FileSource(Protocol):
-    def read(self, path: str) -> str | None: ...   # post-image text, None if absent
+    def read(self, path: str) -> str | None: ...  # post-image text, None if absent
+    def list_files(self) -> tuple[str, ...]: ...  # repo-relative POSIX paths
 ```
 
 Implementations: `WorktreeSource(root)`, `GitIndexSource(root)` (`git show :path`,
@@ -140,14 +144,29 @@ This is the core promise: `adg` never reports an issue the diff did not touch.
 Every rule is a class implementing:
 
 ```python
+@dataclass(frozen=True, slots=True)
+class RuleHit:
+    node: ast.AST  # anchor: gives the reported line/column
+    message: str
+    scope: ast.AST | None = None  # node whose span decides diff scope (default: anchor)
+
+
 class Rule(Protocol):
-    id: str; name: str; severity: Severity; description: str
-    def check(self, ctx: RuleContext) -> Iterable[Finding]: ...
+    id: ClassVar[str]
+    name: ClassVar[str]
+    severity: ClassVar[Severity]
+    description: ClassVar[str]
+
+    def check(self, ctx: RuleContext) -> Iterator[RuleHit]: ...
 ```
 
+Rules report `RuleHit`s; the engine turns them into `Finding`s (path, line, column,
+snippet, severity), so rules never repeat that bookkeeping.
+
 `RuleContext` gives the parsed module, path, source lines, an import alias resolver
-(`resolve_call_name(call) -> "requests.get"` across `import x as y` and
-`from x import y as z`), the `ProjectContext`, and a simple intra-function taint helper.
+(`call_name(call) -> "requests.get"` across `import x as y` and
+`from x import y as z`), bindings of names to constructors (`s = requests.Session()`),
+module constants, the `ProjectContext`, and a simple intra-function taint helper.
 
 Rules see the whole module; the engine applies the scope filter. Rules must not raise:
 an internal rule error becomes a `ParseIssue` for that file and the scan continues.
@@ -175,12 +194,12 @@ overrides the threshold). Exit `2` = usage or diff parse error.
 | ID | Name | Severity | Fires when | Anchor line / scope node | Explicitly NOT flagged |
 |---|---|---|---|---|---|
 | ADG001 | `silent-except` | medium | An `except` handler whose body consists only of `pass`, `...`, `continue` or a bare docstring/string expression, and whose type is bare, `Exception` or `BaseException` (or a tuple containing one). | `except` line / handler | Narrow exception types (`except KeyError: pass` is an intentional idiom); handlers that log, re-raise, return, assign or call anything; `contextlib.suppress`. |
-| ADG002 | `blocking-io-in-async` | medium | Inside an `async def` body (not inside a nested sync `def`/`lambda`): `time.sleep`, `requests.*`, `urllib.request.urlopen`, `httpx.<get\|post\|put\|patch\|delete\|request\|stream>` (sync module functions), `httpx.Client(...)`, `subprocess.<run\|call\|check_call\|check_output>`, `os.system`, and `open(...)` / `Path.read_text/read_bytes/write_text/write_bytes`. | call line / call | `await`ed calls; calls wrapped in `asyncio.to_thread`/`run_in_executor` (passed as a function, not called); `httpx.AsyncClient`; nested sync functions. |
+| ADG002 | `blocking-io-in-async` | medium | Inside an `async def` body (not inside a nested sync `def`/`lambda`): `time.sleep`, `requests.*` (and HTTP methods on a name bound to `requests.Session()`/`httpx.Client()`), `urllib.request.urlopen`, `httpx.<get\|post\|put\|patch\|delete\|request\|stream>` (sync module functions), `httpx.Client(...)`, `subprocess.<run\|call\|check_call\|check_output>`, `os.system`, and `open(...)` / `Path.read_text/read_bytes/write_text/write_bytes`. | call line / call | `await`ed calls; calls wrapped in `asyncio.to_thread`/`run_in_executor` (passed as a function, not called); `httpx.AsyncClient`; nested sync functions. |
 | ADG003 | `hallucinated-import` | high | A top-level imported module that is not stdlib (`sys.stdlib_module_names`), not first-party (package/module found in repo root or `src/`), and not provided by any declared distribution. | import line / import stmt | Relative imports; imports inside `try:` whose handlers catch `ImportError`/`ModuleNotFoundError`; imports under `if TYPE_CHECKING:`; `__future__`. |
 | ADG004 | `sql-injection` | critical | First argument of `*.execute`, `*.executemany`, `*.executescript`, `*.raw`, `*.extra(where=…)`, `sqlalchemy.text`, `pandas.read_sql*` is an f-string, `%`-format, `.format()` call or `+` concatenation that interpolates any non-constant value — directly, or through a local name whose most recent assignment in the same function is such an expression. | call line / call | Parameterised queries; interpolations of module constants or literals only; `sqlalchemy.text(":param")` with `bindparams`. |
 | ADG005 | `ssrf` | high | URL argument (first positional or `url=`) of `requests.*`, `httpx.*`, `urllib.request.urlopen`, `urllib.request.Request`, or `.get/.post/.put/.patch/.delete/.request/.stream` on a name bound to `httpx.Client`/`httpx.AsyncClient`/`requests.Session`/`aiohttp.ClientSession` is request-tainted **and the taint reaches the scheme or host part** of the URL. | call line / call | Tainted values that appear only after a constant `scheme://host/` prefix (path/query injection, not SSRF); URLs from config or constants. |
 | ADG006 | `hardcoded-secret` | critical | A string literal of length ≥ 16 with Shannon entropy ≥ 3.5 bits/char assigned (assignment, annotated assignment, keyword argument, dict key/value pair) to a name/key matching `(?i)(secret\|token\|api[_-]?key\|passw(or)?d\|private[_-]?key\|access[_-]?key\|client[_-]?secret)`, or any literal matching a known-prefix pattern (`AKIA[0-9A-Z]{16}`, `ghp_[A-Za-z0-9]{36}`, `xox[bap]-…`, `-----BEGIN … PRIVATE KEY-----`). | literal line / literal | Placeholders (contains `example`, `changeme`, `dummy`, `placeholder`, `your`, `xxx`, `<`, `{`, `$`); values that look like URLs or paths; env lookups; names ending in `_url`, `_path`, `_file`, `_name`, `_header`, `_field`. Files under `tests/` use the same rule (leaked test keys are still leaked). |
-| ADG007 | `orm-n-plus-one` | medium | Inside the body of a `for`/`async for` loop or a comprehension, a query call: `<Model>.objects.<get\|filter\|exclude\|first\|last\|count\|exists\|all>`, `session.query(...)`, `session.execute(...)`, `session.scalar(s)(...)`, `session.get(...)`, `await <x>.fetch*(...)` on a DB connection name, where the query depends on the loop variable. | query call line / call | Loops over literal tuples/lists/sets; queries that do not reference the loop target; bulk queries before the loop (`filter(id__in=…)`, `select_related`, `prefetch_related`, `selectinload`). |
+| ADG007 | `orm-n-plus-one` | medium | Inside the body of a `for`/`async for` loop or a comprehension, a query call: `<Model>.objects.<get\|filter\|exclude\|first\|last\|count\|exists\|all>`, `session.query(...)`, `session.execute(...)`, `session.scalar(s)(...)`, `session.get(...)` (receiver named `session`/`db` or ending in `_session`/`_db`, not bound to an HTTP client), `await <x>.fetch*(...)` on a DB connection name (`conn`, `connection`, `pool`, `db`), where the query depends on the loop variable. | query call line / call | Loops over literal tuples/lists/sets; queries that do not reference the loop target; bulk queries before the loop (`filter(id__in=…)`, `select_related`, `prefetch_related`, `selectinload`). |
 | ADG008 | `missing-http-timeout` | medium | `requests.<get\|post\|put\|patch\|delete\|head\|options\|request>` or `.<same>` on a name bound to `requests.Session()` without a `timeout=` keyword; `httpx.Client(…)`/`httpx.AsyncClient(…)`/`httpx.<method>(…)` with `timeout=None`; `urllib.request.urlopen` without `timeout`. | call line / call | Calls with `**kwargs` (timeout may be inside); `httpx` calls without `timeout` (httpx defaults to 5 s). |
 | ADG009 | `mutable-default` | low | A parameter default that is a `list`/`dict`/`set` display, a list/dict/set comprehension, or a call to `list()`, `dict()`, `set()`, `collections.defaultdict/OrderedDict/deque()`. | default line / default expr | `None`, tuples, `frozenset()`, `dataclasses.field(default_factory=…)`, `pydantic.Field(default_factory=…)`. |
 | ADG010 | `unsafe-deserialization` | critical | `eval`/`exec` with a non-literal argument; `pickle.load(s)`, `cPickle`, `dill.load(s)`, `marshal.load(s)`, `shelve.open`, `jsonpickle.decode`; `yaml.load`/`yaml.load_all` without `Loader=SafeLoader\|CSafeLoader` (or with `Loader=yaml.Loader/UnsafeLoader/FullLoader`); `yaml.unsafe_load`; `torch.load` without `weights_only=True`. | call line / call | `eval`/`exec` on string literals; `ast.literal_eval`; `yaml.safe_load`; `json.loads`. |
@@ -196,7 +215,7 @@ Declared distributions are read from, in order, all that exist:
 
 1. `pyproject.toml`: `[project].dependencies`, `[project.optional-dependencies]`,
    `[dependency-groups]`, `[tool.poetry.dependencies]`, `[tool.poetry.group.*.dependencies]`;
-2. `requirements*.txt` and `requirements/*.txt` (follows `-r`/`-c` includes, ignores
+2. `requirements*.txt` and `requirements/*.txt` (follows `-r` includes; `-c` constraint files install nothing and are not read; ignores
    options, URLs and comments; reads `name @ url` and `-e …#egg=name`).
 
 Distribution names are normalised per PEP 503 (`[-_.]+` → `-`, lowercase).
@@ -220,7 +239,7 @@ result) rather than flagging every third-party import.
 
 ```python
 def scan(diff_text: str, source: FileSource, *, rules: Sequence[Rule] = ALL_RULES,
-         verifier: Verifier | None = None) -> ScanResult
+         verifier: Verifier | None = None) -> ScanResult  # `verifier` lands in Milestone 2
 ```
 
 1. Parse the diff. 2. For each non-deleted `.py` file, read the post-image; `None`
