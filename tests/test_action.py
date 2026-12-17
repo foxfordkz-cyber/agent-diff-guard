@@ -33,6 +33,7 @@ def run_script(cwd: Path, tmp: Path, **env: str) -> tuple[int, dict[str, str], s
         capture_output=True,
         text=True,
         check=False,
+        timeout=120,
     )
     outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
     return proc.returncode, outputs, proc.stdout + proc.stderr
