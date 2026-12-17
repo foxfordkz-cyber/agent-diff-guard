@@ -19,8 +19,8 @@ from agent_diff_guard.models import AuditReport
 
 DATASET = ROOT / "evals" / "dataset.json"
 
-# A module with one finding per pass-1 rule. Its findings are the reference: appending a broken
-# function must not change them, except for the recovery confidence penalty.
+# A module with one finding per pass-1 rule (`timeout=` keeps ADG008 out). Its findings are the
+# reference: appending a broken function must not change them, except for the confidence penalty.
 VALID = dedent("""
     import pickle
     import requests
@@ -29,7 +29,7 @@ VALID = dedent("""
 
 
     async def fetch(url):
-        return requests.get(url)
+        return requests.get(url, timeout=10)
 
 
     def load(blob):
@@ -138,7 +138,7 @@ def test_broken_async_header_keeps_the_coroutine_context(scan_change: ScanChange
                 import requests
 
                 async def fetch(url)
-                    return requests.get(url)
+                    return requests.get(url, timeout=10)
             """).lstrip()
         }
     )

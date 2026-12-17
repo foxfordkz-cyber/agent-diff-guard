@@ -77,7 +77,7 @@ def render_table(r: EvalResult) -> str:
         tp, fp, fn = r.tp[rule], r.fp[rule], r.fn[rule]
         rows.append(f"| {rule} | {tp} | {fp} | {fn} | {_ratio(tp, tp + fp)} | {_ratio(tp, tp + fn)} |")
     tp, fp, fn = sum(r.tp.values()), sum(r.fp.values()), sum(r.fn.values())
-    rows.append(f"| **all 6** | {tp} | {fp} | {fn} | {_ratio(tp, tp + fp)} | {_ratio(tp, tp + fn)} |")
+    rows.append(f"| **all {len(BUILT)}** | {tp} | {fp} | {fn} | {_ratio(tp, tp + fp)} | {_ratio(tp, tp + fn)} |")
     clean = r.clean_cases()
     flagged = sum(1 for c in clean if c.false_positives)
     lines = [
