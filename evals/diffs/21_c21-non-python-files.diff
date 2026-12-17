@@ -1,0 +1,46 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..bc53369
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,7 @@
++name: ci
++on: [push]
++jobs:
++  test:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
+diff --git a/README.md b/README.md
+index cf2f291..9d44c9f 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,3 @@
+ # Sample
++
++Run `make dev` to start.
+diff --git a/deploy/config.yaml b/deploy/config.yaml
+new file mode 100644
+index 0000000..b536a43
+--- /dev/null
++++ b/deploy/config.yaml
+@@ -0,0 +1,3 @@
++service:
++  name: sample
++  replicas: 2
+diff --git a/frontend/app.js b/frontend/app.js
+new file mode 100644
+index 0000000..2be5c14
+--- /dev/null
++++ b/frontend/app.js
+@@ -0,0 +1,3 @@
++export function run(code) {
++  return eval(code);
++}
+diff --git a/typings/vendor.pyi b/typings/vendor.pyi
+new file mode 100644
+index 0000000..9b8fb41
+--- /dev/null
++++ b/typings/vendor.pyi
+@@ -0,0 +1 @@
++def fetch(url: str) -> bytes: ...

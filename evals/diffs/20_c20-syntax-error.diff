@@ -1,0 +1,17 @@
+diff --git a/svc/broken.py b/svc/broken.py
+new file mode 100644
+index 0000000..b4ec93c
+--- /dev/null
++++ b/svc/broken.py
+@@ -0,0 +1,2 @@
++def handler(event:
++    return event["body"]
+diff --git a/svc/good.py b/svc/good.py
+new file mode 100644
+index 0000000..e3d62fd
+--- /dev/null
++++ b/svc/good.py
+@@ -0,0 +1,3 @@
++def collect(item: str, acc: list[str] = []) -> list[str]:
++    acc.append(item)
++    return acc

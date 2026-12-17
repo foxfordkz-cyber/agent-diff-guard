@@ -1,0 +1,263 @@
+{
+  "$defs": {
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "rule_id": {
+          "$ref": "#/$defs/RuleId"
+        },
+        "rule_name": {
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "title": "Rule Name",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "message": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/SourceSpan"
+        },
+        "fingerprint": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Fingerprint",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule_id",
+        "rule_name",
+        "severity",
+        "confidence",
+        "message",
+        "location",
+        "fingerprint"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "ParseIssue": {
+      "additionalProperties": false,
+      "description": "A changed file that could not be analysed (syntax error, missing post-image).",
+      "properties": {
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "^[^/\\x00][^\\x00]*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "description": "1-based line in the post-image",
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "message": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "message"
+      ],
+      "title": "ParseIssue",
+      "type": "object"
+    },
+    "RuleId": {
+      "description": "Rules built in pass 1. ADG005, ADG007, ADG008, ADG009, ADG011 and ADG012 are specified in\nARCHITECTURE_SPEC.md but not implemented yet.",
+      "enum": [
+        "ADG001",
+        "ADG002",
+        "ADG003",
+        "ADG004",
+        "ADG006",
+        "ADG010"
+      ],
+      "title": "RuleId",
+      "type": "string"
+    },
+    "Severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "SourceSpan": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "^[^/\\x00][^\\x00]*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "start_line": {
+          "description": "1-based line in the post-image",
+          "minimum": 1,
+          "title": "Start Line",
+          "type": "integer"
+        },
+        "end_line": {
+          "description": "1-based line in the post-image",
+          "minimum": 1,
+          "title": "End Line",
+          "type": "integer"
+        },
+        "start_column": {
+          "anyOf": [
+            {
+              "description": "1-based column in Unicode code points",
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Column"
+        },
+        "end_column": {
+          "anyOf": [
+            {
+              "description": "1-based column in Unicode code points",
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Column"
+        },
+        "snippet": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snippet"
+        }
+      },
+      "required": [
+        "path",
+        "start_line",
+        "end_line"
+      ],
+      "title": "SourceSpan",
+      "type": "object"
+    },
+    "ToolInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "const": "agent-diff-guard",
+          "default": "agent-diff-guard",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "title": "ToolInfo",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tool": {
+      "$ref": "#/$defs/ToolInfo"
+    },
+    "files_scanned": {
+      "items": {
+        "maxLength": 4096,
+        "minLength": 1,
+        "pattern": "^[^/\\x00][^\\x00]*$",
+        "type": "string"
+      },
+      "title": "Files Scanned",
+      "type": "array"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "parse_issues": {
+      "items": {
+        "$ref": "#/$defs/ParseIssue"
+      },
+      "title": "Parse Issues",
+      "type": "array"
+    },
+    "fail_on": {
+      "$ref": "#/$defs/Severity",
+      "default": "high"
+    },
+    "gate": {
+      "enum": [
+        "pass",
+        "warn",
+        "fail"
+      ],
+      "title": "Gate",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool",
+    "files_scanned",
+    "findings",
+    "gate"
+  ],
+  "title": "AuditReport",
+  "type": "object"
+}

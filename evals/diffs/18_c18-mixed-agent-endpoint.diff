@@ -1,0 +1,31 @@
+diff --git a/reports/api.py b/reports/api.py
+new file mode 100644
+index 0000000..f221b85
+--- /dev/null
++++ b/reports/api.py
+@@ -0,0 +1,25 @@
++import reportlab_charts_pro
++import requests
++from fastapi import APIRouter
++from sqlalchemy import text
++
++from reports.db import get_session
++
++router = APIRouter()
++
++
++@router.get("/reports/{team}")
++async def team_report(team: str, days: int = 30) -> dict[str, object]:
++    session = get_session()
++    rows = session.execute(text(f"SELECT * FROM events WHERE team = '{team}'")).all()
++    weather = requests.get("https://api.weather.example.com/v1/today").json()
++    chart = None
++    try:
++        chart = reportlab_charts_pro.bar(build_summary(rows, weather), days=days)
++    except Exception:
++        pass
++    return {"team": team, "rows": len(rows), "chart": chart}
++
++
++def build_summary(rows: list[object], weather: object) -> dict[str, object]:
++    pass

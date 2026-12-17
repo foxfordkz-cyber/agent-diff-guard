@@ -1,0 +1,24 @@
+diff --git a/old/db.py b/old/db.py
+index 6da845b..afd36c9 100644
+--- a/old/db.py
++++ b/old/db.py
+@@ -1,8 +1,3 @@
+-def find(cur, name):
+-    cur.execute(f"SELECT * FROM t WHERE name = '{name}'")
+-    return cur.fetchall()
+-
+-
+ def count(cur):
+     cur.execute("SELECT COUNT(*) FROM t")
+     return cur.fetchone()[0]
+diff --git a/old/unsafe.py b/old/unsafe.py
+deleted file mode 100644
+index dbb04e1..0000000
+--- a/old/unsafe.py
++++ /dev/null
+@@ -1,5 +0,0 @@
+-import pickle
+-
+-
+-def restore(blob):
+-    return pickle.loads(blob)

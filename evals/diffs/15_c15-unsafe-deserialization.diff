@@ -1,0 +1,39 @@
+diff --git a/loader/config.py b/loader/config.py
+new file mode 100644
+index 0000000..575a16a
+--- /dev/null
++++ b/loader/config.py
+@@ -0,0 +1,33 @@
++import ast
++import json
++import pickle
++
++import yaml
++
++
++def load_config(path: str) -> object:
++    with open(path, encoding="utf-8") as fh:
++        return yaml.load(fh)
++
++
++def load_model(blob: bytes) -> object:
++    return pickle.loads(blob)
++
++
++def calc(expr: str) -> object:
++    return eval(expr)
++
++
++def load_trusted(path: str) -> object:
++    with open(path, encoding="utf-8") as fh:
++        return yaml.load(fh, Loader=yaml.FullLoader)
++
++
++def safe_variants(text: str, raw: str) -> list[object]:
++    return [
++        yaml.safe_load(text),
++        yaml.load(text, Loader=yaml.SafeLoader),
++        ast.literal_eval(raw),
++        eval("2 + 2"),
++        json.loads(raw),
++    ]

@@ -1,0 +1,44 @@
+diff --git a/jobs/importer.py b/jobs/importer.py
+new file mode 100644
+index 0000000..f6bebc8
+--- /dev/null
++++ b/jobs/importer.py
+@@ -0,0 +1,38 @@
++import json
++import logging
++
++logger = logging.getLogger(__name__)
++
++
++def import_rows(lines: list[str]) -> list[dict[str, object]]:
++    rows: list[dict[str, object]] = []
++    for line in lines:
++        try:
++            rows.append(json.loads(line))
++        except:
++            continue
++    return rows
++
++
++def flush(rows: list[dict[str, object]], path: str) -> None:
++    try:
++        with open(path, "w", encoding="utf-8") as fh:
++            json.dump(rows, fh)
++    except Exception:
++        pass
++
++
++def lookup(index: dict[str, int], key: str) -> int:
++    value = 0
++    try:
++        value = index[key]
++    except KeyError:
++        pass
++    return value
++
++
++def safe_flush(rows: list[dict[str, object]], path: str) -> None:
++    try:
++        flush(rows, path)
++    except Exception as exc:
++        logger.warning("flush failed: %s", exc)

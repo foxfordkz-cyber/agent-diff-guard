@@ -1,0 +1,19 @@
+diff --git a/sync/job.py b/sync/job.py
+new file mode 100644
+index 0000000..559cfff
+--- /dev/null
++++ b/sync/job.py
+@@ -0,0 +1,13 @@
++import pickle as pkl
++import requests as rq
++from subprocess import run as sh
++
++from yaml import Loader
++from yaml import load as yload
++
++
++async def sync_job(url: str, raw: bytes) -> object:
++    resp = rq.get(url)
++    sh(["rsync", "-a", "src/", "dst/"], check=True)
++    cfg = yload(resp.text, Loader=Loader)
++    return pkl.loads(raw), cfg

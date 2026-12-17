@@ -1,0 +1,41 @@
+diff --git a/textutil/slug.py b/textutil/slug.py
+index 425b4e1..4d2e9f6 100644
+--- a/textutil/slug.py
++++ b/textutil/slug.py
+@@ -1,17 +1,25 @@
++import logging
+ import re
+ 
++logger = logging.getLogger(__name__)
++_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+ 
+-def slugify(s):
+-    s = s.lower().strip()
+-    s = re.sub(r"[^a-z0-9]+", "-", s)
+-    return s.strip("-")
+ 
++def slugify(value: str) -> str:
++    normalized = value.lower().strip()
++    return _NON_ALNUM.sub("-", normalized).strip("-")
+ 
+-def unique_slug(s, existing):
+-    base = slugify(s)
+-    n = 1
+-    slug = base
+-    while slug in existing:
++
++def _with_suffix(base: str, n: int) -> str:
++    return f"{base}-{n}"
++
++
++def unique_slug(value: str, existing: set[str]) -> str:
++    base = slugify(value)
++    candidate, n = base, 1
++    while candidate in existing:
+         n += 1
+-        slug = base + "-" + str(n)
+-    return slug
++        candidate = _with_suffix(base, n)
++    if n > 1:
++        logger.debug("slug %s collided %d times", base, n - 1)
++    return candidate

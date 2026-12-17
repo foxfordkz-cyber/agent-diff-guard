@@ -1,0 +1,38 @@
+diff --git a/util/tags.py b/util/tags.py
+new file mode 100644
+index 0000000..532cff7
+--- /dev/null
++++ b/util/tags.py
+@@ -0,0 +1,32 @@
++from collections import defaultdict
++from dataclasses import dataclass, field
++
++
++def add_tag(tag: str, tags: list[str] = []) -> list[str]:
++    tags.append(tag)
++    return tags
++
++
++def merge(
++    base: dict[str, int] = {},
++    *,
++    extra: set[str] = set(),
++    counts: defaultdict[str, int] = defaultdict(int),
++) -> dict[str, int]:
++    merged = dict(base)
++    for key in extra:
++        merged[key] = counts[key]
++    return merged
++
++
++def safe(
++    tags: list[str] | None = None,
++    dims: tuple[int, int] = (1, 2),
++    frozen: frozenset[str] = frozenset(),
++) -> int:
++    return len(tags or []) + dims[0] + len(frozen)
++
++
++@dataclass
++class Bag:
++    items: list[str] = field(default_factory=list)

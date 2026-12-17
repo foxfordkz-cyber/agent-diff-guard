@@ -1,0 +1,20 @@
+diff --git a/app/repository.py b/app/repository.py
+index e194ba4..0ae7098 100644
+--- a/app/repository.py
++++ b/app/repository.py
+@@ -5,3 +5,15 @@ def get_user(conn: sqlite3.Connection, user_id: int) -> tuple[object, ...] | Non
+     cur = conn.cursor()
+     cur.execute("SELECT id, email FROM users WHERE id = ?", (user_id,))
+     return cur.fetchone()
++
++
++def search_users(conn: sqlite3.Connection, term: str) -> list[tuple[object, ...]]:
++    cur = conn.cursor()
++    cur.execute(f"SELECT id, email FROM users WHERE email LIKE '%{term}%'")
++    return cur.fetchall()
++
++
++def count_by_status(conn: sqlite3.Connection, status: str) -> int:
++    query = "SELECT COUNT(*) FROM orders WHERE status = '%s'" % status
++    row = conn.execute(query).fetchone()
++    return int(row[0])

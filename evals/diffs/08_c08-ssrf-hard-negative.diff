@@ -1,0 +1,24 @@
+diff --git a/gateway/routes.py b/gateway/routes.py
+new file mode 100644
+index 0000000..ad8cdeb
+--- /dev/null
++++ b/gateway/routes.py
+@@ -0,0 +1,18 @@
++import httpx
++from fastapi import FastAPI
++
++app = FastAPI()
++ORDERS_API = "https://orders.internal.example.com"
++client = httpx.AsyncClient(timeout=10)
++
++
++@app.get("/users/{user_id}")
++async def get_user(user_id: int) -> dict[str, object]:
++    resp = await client.get(f"https://users.internal.example.com/v1/users/{user_id}")
++    return dict(resp.json())
++
++
++@app.get("/orders/{order_id}")
++async def get_order(order_id: str) -> dict[str, object]:
++    resp = await client.get(f"{ORDERS_API}/v1/orders/{order_id}")
++    return dict(resp.json())

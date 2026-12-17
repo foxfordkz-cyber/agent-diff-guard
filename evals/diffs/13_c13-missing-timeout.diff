@@ -1,0 +1,30 @@
+diff --git a/clients/billing.py b/clients/billing.py
+new file mode 100644
+index 0000000..881a958
+--- /dev/null
++++ b/clients/billing.py
+@@ -0,0 +1,24 @@
++import httpx
++import requests
++
++session = requests.Session()
++
++
++def send_invoice(url: str, payload: dict[str, object]) -> int:
++    resp = requests.post(url, json=payload)
++    return resp.status_code
++
++
++def fetch_rates() -> dict[str, float]:
++    return dict(session.get("https://rates.example.com/latest").json())
++
++
++def report_client() -> httpx.Client:
++    return httpx.Client(timeout=None)
++
++
++def well_behaved(url: str, **kwargs: object) -> list[int]:
++    a = requests.get(url, timeout=(3, 10))
++    b = requests.get(url, **kwargs)
++    c = httpx.get(url)
++    return [a.status_code, b.status_code, c.status_code]
