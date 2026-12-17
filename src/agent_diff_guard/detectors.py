@@ -42,9 +42,17 @@ class Module:
     constants: frozenset[str]  # module-level UPPER_CASE names bound once to a str literal
     project: ProjectContext
     siblings: frozenset[str]  # modules importable by bare name from this file's directory
+    base: ast.Module | None = None  # the file before the change, when the diff has one (ADG008)
 
     @classmethod
-    def build(cls, path: str, tree: ast.Module, project: ProjectContext, siblings: frozenset[str]) -> Module:
+    def build(
+        cls,
+        path: str,
+        tree: ast.Module,
+        project: ProjectContext,
+        siblings: frozenset[str],
+        base: ast.Module | None = None,
+    ) -> Module:
         aliases: dict[str, str] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -67,7 +75,7 @@ class Module:
             for t in stmt.targets
             if isinstance(t, ast.Name) and t.id.isupper() and bound[t.id] == 1
         )
-        return cls(path, tree, aliases, constants, project, siblings)
+        return cls(path, tree, aliases, constants, project, siblings, base)
 
     def qualname(self, expr: ast.expr) -> str | None:
         """`rq.get` -> 'requests.get' given `import requests as rq`. Unimported names stay as-is."""
@@ -632,6 +640,261 @@ def orm_query_in_loop(m: Module) -> Iterator[Hit]:
                 )
 
 
+# --------------------------------------------------------------------------- ADG008
+
+REQUESTS_SESSIONS = {"requests.Session", "requests.session", "requests.sessions.Session"}
+HTTPX_CLIENTS = {"httpx.Client", "httpx.AsyncClient"}
+CLIENTS = (
+    REQUESTS_SESSIONS
+    | HTTPX_CLIENTS
+    | {
+        "aiohttp.ClientSession",
+        "urllib3.PoolManager",
+        "openai.OpenAI",
+        "openai.AsyncOpenAI",
+        "openai.AzureOpenAI",
+        "anthropic.Anthropic",
+        "anthropic.AsyncAnthropic",
+    }
+)
+EXTERNAL_MODULES = (
+    "requests.",
+    "httpx.",
+    "aiohttp.",
+    "urllib.request.",
+    "urllib3.",
+    "socket.",
+    "subprocess.",
+    "psycopg.",
+    "psycopg2.",
+    "smtplib.",
+)
+SUBPROCESS_WAITS = {f"subprocess.{f}" for f in ("run", "call", "check_call", "check_output")}
+PSYCOPG_CONNECT = {
+    "psycopg2.connect",
+    "psycopg.connect",
+    "psycopg.Connection.connect",
+    "psycopg.AsyncConnection.connect",
+}
+TENACITY = {"tenacity.retry", "tenacity.Retrying", "tenacity.AsyncRetrying", "tenacity.asyncio.AsyncRetrying"}
+STOP_NEVER = {"tenacity.stop_never", "tenacity.stop.stop_never"}
+BACKOFF = {"backoff.on_exception", "backoff.on_predicate"}
+CLOCKS = {"time.time", "time.monotonic", "time.perf_counter", "datetime.datetime.now", "datetime.datetime.utcnow"}
+BOUND_KWARGS = {"timeout", "connect_timeout", "stop", "max_tries", "max_time"}
+
+
+def _is_none(expr: ast.expr | None) -> bool:
+    return isinstance(expr, ast.Constant) and expr.value is None
+
+
+def _forwards_kwargs(call: ast.Call) -> bool:
+    return any(k.arg is None for k in call.keywords)
+
+
+def _clients(m: Module, fn: Function | None) -> dict[str, str]:
+    """Names bound to an HTTP/SDK client, at module level or in `fn`: name -> constructor."""
+    out = {k: v for k, v in module_bindings(m).items() if v in CLIENTS}
+    for node in _nodes(fn.body) if fn else ():
+        pairs: list[tuple[ast.expr, ast.expr]] = []
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            pairs = [(node.targets[0], node.value)]
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            pairs = [(i.optional_vars, i.context_expr) for i in node.items if i.optional_vars is not None]
+        for target, value in pairs:
+            if isinstance(target, ast.Name):
+                ctor = m.qualname(value.func) if isinstance(value, ast.Call) else None
+                if ctor is not None and ctor in CLIENTS:
+                    out[target.id] = ctor
+                else:
+                    out.pop(target.id, None)
+    return out
+
+
+def _callee(m: Module, call: ast.Call, clients: dict[str, str]) -> str | None:
+    """`s.get` -> 'requests.Session.get' when `s` is a Session; module functions by qualified name."""
+    if isinstance(call.func, ast.Attribute):
+        root, attrs = _chain(call.func)
+        if isinstance(root, ast.Name) and root.id in clients:
+            return ".".join([clients[root.id], *attrs])
+    return m.qualname(call.func)
+
+
+def _unbounded_timeout(m: Module, timeout: ast.expr | None) -> bool:
+    """`None`, or `httpx.Timeout(None)` with nothing else set."""
+    if _is_none(timeout):
+        return True
+    return (
+        isinstance(timeout, ast.Call)
+        and m.qualname(timeout.func) == "httpx.Timeout"
+        and len(timeout.args) == 1
+        and _is_none(timeout.args[0])
+        and not timeout.keywords
+    )
+
+
+def _missing_timeout(m: Module, call: ast.Call, name: str) -> str | None:
+    """Why this call can wait forever, or None. Only libraries whose default is "no timeout"."""
+    if _forwards_kwargs(call):
+        return None  # `**kwargs` may carry the timeout
+    timeout = _kwarg(call, "timeout")
+    owner, _, verb = name.rpartition(".")
+    if (owner == "requests" or owner in REQUESTS_SESSIONS) and verb in NETWORK_VERBS:
+        if timeout is None:
+            return "has no `timeout=`, and requests never times out by default"
+        return "sets `timeout=None`, which turns the timeout off" if _unbounded_timeout(m, timeout) else None
+    if (owner == "httpx" and verb in NETWORK_VERBS | {"stream"}) or name in HTTPX_CLIENTS or owner in HTTPX_CLIENTS:
+        return "sets `timeout=None`, which turns off httpx's 5 s default" if _unbounded_timeout(m, timeout) else None
+    if name == "urllib.request.urlopen":
+        timeout = timeout or (call.args[2] if len(call.args) > 2 else None)
+        return "has no `timeout=`, so it waits on the socket default, which is no timeout" if timeout is None else None
+    if name in SUBPROCESS_WAITS:
+        return "has no `timeout=`, so a child process that hangs blocks the caller forever" if timeout is None else None
+    if name in PSYCOPG_CONNECT and _kwarg(call, "connect_timeout") is None:
+        dsn = call.args[0] if call.args else _kwarg(call, "dsn") or _kwarg(call, "conninfo")
+        if dsn is None or ((text := _str_value(dsn)) is not None and "connect_timeout" not in text):
+            return "has no `connect_timeout`, so libpq waits for an unreachable server forever"
+    return None
+
+
+def _retry_without_stop(m: Module, node: ast.expr) -> str | None:
+    call = node if isinstance(node, ast.Call) else None
+    name = m.qualname(call.func if call else node)
+    if name in TENACITY:
+        if call is None:
+            return f"`@{ast.unparse(node)}` retries forever: tenacity's default is `stop_never`"
+        stop = _kwarg(call, "stop")
+        if stop is None and not _forwards_kwargs(call):
+            return f"`{name}` has no `stop=`, and tenacity's default is `stop_never`"
+        if stop is not None and m.qualname(stop) in STOP_NEVER:
+            return f"`{name}` is given `stop=stop_never`"
+    if name in BACKOFF and call is not None and not _forwards_kwargs(call):
+        limits = [_kwarg(call, k) for k in ("max_tries", "max_time")]
+        if all(v is None or _is_none(v) for v in limits):
+            return f"`{name}` has no `max_tries` or `max_time`, so it retries forever"
+    return None
+
+
+def _is_external(m: Module, call: ast.Call, clients: dict[str, str]) -> bool:
+    name = _callee(m, call, clients) or ""
+    return name.startswith(EXTERNAL_MODULES) or name.split(".")[0] in {c.split(".")[0] for c in CLIENTS}
+
+
+def _swallows(handler: ast.ExceptHandler) -> bool:
+    return not any(isinstance(n, ast.Raise | ast.Return | ast.Break) for n in _nodes(handler.body))
+
+
+def _has_bound(m: Module, fn: Function, loop: ast.While) -> bool:
+    """A counter or a clock read is compared somewhere in the loop."""
+    body = list(_nodes(loop.body))
+    counters = {n.target.id for n in body if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)}
+    counters |= {
+        t.id
+        for n in body
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.BinOp)
+        for t in n.targets
+        if isinstance(t, ast.Name) and t.id in _names(n.value)
+    }
+    clocks = {
+        t.id
+        for n in _nodes(fn.body)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(c, ast.Call) and m.qualname(c.func) in CLOCKS for c in ast.walk(n.value))
+        for t in n.targets
+        if isinstance(t, ast.Name)
+    }
+    for cmp in (n for n in body if isinstance(n, ast.Compare)):
+        if _names(cmp) & (counters | clocks):
+            return True
+        if any(isinstance(c, ast.Call) and m.qualname(c.func) in CLOCKS for c in ast.walk(cmp)):
+            return True
+    return False
+
+
+def _endless_retries(m: Module, fn: Function, clients: dict[str, str]) -> Iterator[Hit]:
+    for loop in _nodes(fn.body):
+        if not (isinstance(loop, ast.While) and isinstance(loop.test, ast.Constant) and loop.test.value):
+            continue
+        for t in (n for n in _nodes(loop.body) if isinstance(n, ast.Try)):
+            calls = [c for c in _nodes(t.body) if isinstance(c, ast.Call) and _is_external(m, c, clients)]
+            if calls and any(_swallows(h) for h in t.handlers) and not _has_bound(m, fn, loop):
+                name = _callee(m, calls[0], clients)
+                yield Hit(
+                    RuleId.UNBOUNDED_EXTERNAL_CALL,
+                    loop,
+                    Severity.HIGH,
+                    0.9,
+                    f"`while {ast.unparse(loop.test)}` retries `{name}` after every failure with no attempt "
+                    "counter or deadline: a service that stays down keeps this loop spinning forever.",
+                )
+                break
+
+
+def _scoped_calls(tree: ast.AST, scope: str = "") -> Iterator[tuple[str, ast.Call]]:
+    """Every call with the dotted path of the def/class around it (decorators count as inside)."""
+    for child in ast.iter_child_nodes(tree):
+        inner = f"{scope}.{child.name}" if isinstance(child, Function | ast.ClassDef) else scope
+        if isinstance(child, ast.Call):
+            yield scope, child
+        yield from _scoped_calls(child, inner)
+
+
+def _bounds(m: Module, call: ast.Call) -> set[str]:
+    return {
+        k.arg
+        for k in call.keywords
+        if k.arg in BOUND_KWARGS and not _unbounded_timeout(m, k.value) and m.qualname(k.value) not in STOP_NEVER
+    }
+
+
+def _removed_bounds(m: Module) -> Iterator[Hit]:
+    """Diff rule: a call that had an explicit timeout/stop in the base version lost it."""
+    if m.base is None:
+        return
+    before: Counter[tuple[str, str, str]] = Counter()
+    for scope, call in _scoped_calls(m.base):
+        before.update((scope, ast.unparse(call.func), kw) for kw in _bounds(m, call))
+    after: Counter[tuple[str, str, str]] = Counter()
+    calls = list(_scoped_calls(m.tree))
+    for scope, call in calls:
+        after.update((scope, ast.unparse(call.func), kw) for kw in _bounds(m, call))
+    for scope, callee, kw in [k for k in before if after[k] < before[k]]:
+        for s, call in calls:
+            same = (s, ast.unparse(call.func)) == (scope, callee)
+            if same and kw not in _bounds(m, call) and not _forwards_kwargs(call):
+                yield Hit(
+                    RuleId.UNBOUNDED_EXTERNAL_CALL,
+                    call,
+                    Severity.MEDIUM,
+                    0.9,
+                    f"This change removes the explicit `{kw}=` from `{callee}`: "
+                    "the call now relies on the library default, which may be no limit at all.",
+                )
+
+
+def unbounded_external_call(m: Module) -> Iterator[Hit]:
+    functions: list[Function | None] = [None, *(f for f in ast.walk(m.tree) if isinstance(f, Function))]
+    for fn in functions:
+        clients = _clients(m, fn)
+        roots = fn.body if fn else [s for s in m.tree.body if not isinstance(s, Function | ast.ClassDef)]
+        calls = [n for n in _nodes(roots) if isinstance(n, ast.Call)]
+        for call in calls:
+            name = _callee(m, call, clients)
+            if name and (why := _missing_timeout(m, call, name)):
+                yield Hit(
+                    RuleId.UNBOUNDED_EXTERNAL_CALL,
+                    call,
+                    Severity.MEDIUM,
+                    0.9,
+                    f"`{name}` {why}.",
+                )
+        for node in [*(fn.decorator_list if fn else []), *calls]:
+            if why := _retry_without_stop(m, node):
+                yield Hit(RuleId.UNBOUNDED_EXTERNAL_CALL, node, Severity.HIGH, 0.95, f"{why}.")
+        if fn is not None:
+            yield from _endless_retries(m, fn, clients)
+    yield from _removed_bounds(m)
+
+
 # --------------------------------------------------------------------------- ADG009
 
 MUTABLE_CALLS = {
@@ -1024,6 +1287,7 @@ DETECTORS: tuple[Callable[[Module], Iterator[Hit]], ...] = (
     sql_injection,
     hardcoded_secret,
     orm_query_in_loop,
+    unbounded_external_call,
     mutable_shared_state,
     unsafe_deserialization,
     dead_or_shadowed_code,

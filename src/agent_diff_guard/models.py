@@ -26,8 +26,8 @@ class Severity(StrEnum):
 
 
 class RuleId(StrEnum):
-    """Rules built so far. ADG005, ADG008 and ADG012 are specified in
-    ARCHITECTURE_SPEC.md but not implemented yet."""
+    """Rules built so far. ADG005 and ADG012 are specified in ARCHITECTURE_SPEC.md but not
+    implemented yet."""
 
     SILENT_EXCEPTION = "ADG001"
     BLOCKING_IO_IN_ASYNC = "ADG002"
@@ -35,6 +35,7 @@ class RuleId(StrEnum):
     SQL_INJECTION = "ADG004"
     HARDCODED_SECRET = "ADG006"  # noqa: S105 - a rule id, not a password
     ORM_QUERY_IN_LOOP = "ADG007"
+    UNBOUNDED_EXTERNAL_CALL = "ADG008"
     MUTABLE_SHARED_STATE = "ADG009"
     UNSAFE_DESERIALIZATION = "ADG010"
     DEAD_OR_SHADOWED_CODE = "ADG011"

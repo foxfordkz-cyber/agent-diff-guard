@@ -83,7 +83,7 @@ def test_adg002_blocking_calls_in_coroutine_only(scan_change: ScanChange) -> Non
 
         async def handler(url):
             rq.post(url, timeout=3)
-            sh(["ls"])
+            sh(["ls"], timeout=5)
             Path("x").read_text()
             time.sleep(0)
             await asyncio.to_thread(rq.get, url)
@@ -330,6 +330,166 @@ def test_adg007_lazy_relationship_access_is_missed(scan_change: ScanChange) -> N
         }
     )
     assert hits(report) == [("ADG007", 4)]
+
+
+def test_adg008_calls_that_can_wait_forever(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "sync.py": src("""
+        import subprocess
+        import urllib.request
+
+        import httpx
+        import psycopg2
+        import requests
+
+        session = requests.Session()
+
+        def sync(url, payload):
+            requests.post(url, json=payload)
+            session.get(url)
+            with httpx.Client(timeout=None) as client:
+                client.get(url)
+            urllib.request.urlopen(url)
+            subprocess.run(["rsync", "-a", "a/", "b/"], check=True)
+            return psycopg2.connect(host="db", dbname="app")
+    """)
+        }
+    )
+    found = [(f.location.start_line, f.severity) for f in report.findings if f.rule_id.value == "ADG008"]
+    assert sorted(found) == [(line, Severity.MEDIUM) for line in (11, 12, 13, 15, 16, 17)]
+
+
+def test_adg008_bounded_calls_and_untouched_code_are_not_reported(scan_change: ScanChange) -> None:
+    legacy = src("""
+        import requests
+
+        def legacy(url):
+            return requests.get(url)
+    """)
+    report = scan_change(
+        {
+            "sync.py": legacy
+            + src("""
+        import subprocess
+        import time
+        import urllib.request
+
+        import httpx
+        import psycopg2
+        from tenacity import retry, stop_after_attempt
+
+        @retry(stop=stop_after_attempt(5))
+        def sync(url, dsn, **kwargs):
+            requests.get(url, timeout=(3, 10))
+            requests.get(url, **kwargs)
+            httpx.get(url)
+            urllib.request.urlopen(url, None, 10)
+            subprocess.run(["ls"], timeout=30)
+            psycopg2.connect(dsn)
+            return psycopg2.connect("dbname=app connect_timeout=5")
+
+        def poll(url):
+            attempts = 0
+            while True:
+                attempts += 1
+                if attempts > 5:
+                    return None
+                try:
+                    return requests.get(url, timeout=5)
+                except requests.RequestException:
+                    continue
+
+        def wait_ready(url):
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    if requests.get(url, timeout=2).ok:
+                        return True
+                except requests.RequestException:
+                    pass
+                if time.monotonic() > deadline:
+                    return False
+    """)
+        },
+        pre={"sync.py": legacy},
+    )
+    assert [f for f in report.findings if f.rule_id.value == "ADG008"] == []
+
+
+def test_adg008_retries_without_a_stop_condition(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "retry.py": src("""
+        import backoff
+        import requests
+        import tenacity
+        from tenacity import retry, stop_never
+
+        @retry
+        def a(url):
+            return requests.get(url, timeout=5)
+
+        @retry(wait=tenacity.wait_fixed(1))
+        def b(url):
+            return requests.get(url, timeout=5)
+
+        @backoff.on_exception(backoff.expo, requests.RequestException)
+        def c(url):
+            return requests.get(url, timeout=5)
+
+        def d(url):
+            for attempt in tenacity.Retrying(stop=stop_never):
+                with attempt:
+                    return requests.get(url, timeout=5)
+
+        def e(url):
+            while True:
+                try:
+                    return requests.get(url, timeout=5)
+                except requests.RequestException:
+                    continue
+    """)
+        }
+    )
+    found = [(f.location.start_line, f.severity) for f in report.findings if f.rule_id.value == "ADG008"]
+    assert sorted(found) == [(line, Severity.HIGH) for line in (6, 10, 14, 19, 24)]
+
+
+def test_adg008_a_removed_timeout_is_reported_even_with_a_library_default(scan_change: ScanChange) -> None:
+    before = src("""
+        import subprocess
+
+        import httpx
+
+        def fetch(url):
+            return httpx.get(url, timeout=5)
+
+        def backup():
+            subprocess.run(["pg_dump", "app"], check=True, timeout=600)
+    """)
+    report = scan_change(
+        {"jobs.py": before.replace(", timeout=5", "").replace(", timeout=600", "")},
+        pre={"jobs.py": before},
+    )
+    found = [(f.location.start_line, f.severity) for f in report.findings if f.rule_id.value == "ADG008"]
+    assert found == [(6, Severity.MEDIUM), (9, Severity.MEDIUM)]
+    assert "removes the explicit `timeout=`" in report.findings[0].message
+
+
+@pytest.mark.xfail(strict=True, reason="values are not followed into parameters: `timeout=timeout` looks bounded")
+def test_adg008_timeout_parameter_defaulting_to_none_is_missed(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "fetch.py": src("""
+        import requests
+
+        def fetch(url, timeout=None):
+            return requests.get(url, timeout=timeout)
+    """)
+        }
+    )
+    assert [f.location.start_line for f in report.findings if f.rule_id.value == "ADG008"] == [4]
 
 
 def test_adg009_mutable_defaults(scan_change: ScanChange) -> None:

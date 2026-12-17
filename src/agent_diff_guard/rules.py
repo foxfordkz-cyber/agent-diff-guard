@@ -91,6 +91,16 @@ RULES: dict[RuleId, RuleMeta] = {
             security_severity=None,
         ),
         RuleMeta(
+            id=RuleId.UNBOUNDED_EXTERNAL_CALL,
+            name="unbounded-external-call",
+            title="Network/LLM call or retry policy without a timeout or stop condition",
+            default_severity=Severity.HIGH,
+            security=False,
+            cwe=("CWE-400", "CWE-835"),
+            precision="high",
+            security_severity=None,
+        ),
+        RuleMeta(
             id=RuleId.MUTABLE_SHARED_STATE,
             name="mutable-default-or-shared-state",
             title="Mutable default argument or request data stored in module-level state",
