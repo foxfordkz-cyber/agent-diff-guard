@@ -30,6 +30,9 @@ findings: 6, files scanned: 1, gate: FAIL (fail-on: high)
 
 ## What works now
 
+Each rule has a page in [docs/rules/](docs/rules/) with a real incident it relates to, bad and
+good code, and what it misses. SARIF results link to that page (`helpUri`).
+
 | ID | Rule | Reports | Does not report |
 |---|---|---|---|
 | ADG001 | silent-exception-swallow | `except:`, `except Exception`/`BaseException` (or a tuple holding one) whose body is only `pass`, `...`, `continue` or `break`; `contextlib.suppress(Exception)` with import aliases resolved. High for bare/`BaseException`, else medium. | Narrow types (`except KeyError: pass`); handlers that log, re-raise, return, assign or call anything. |
@@ -59,7 +62,16 @@ Shared behaviour:
   is not yet used by ADG004/ADG010, which still report "origin not traced".
 - **Base version (ADG008).** The pre-image is rebuilt from the post-image and the diff's hunks, so
   the removed-timeout check needs no git access.
-- **Syntax errors** in one file become a `parse_issues` entry; the other files are still checked.
+- **Syntax errors** do not blind the whole file. When CPython's `ast` rejects a file (a
+  half-written line, a missing colon, syntax newer than the running Python), the lines it reports
+  are replaced with neutral code that keeps the line numbers and block structure, and the rest is
+  parsed again. tree-sitter-python is used only to find where the broken statement ends and what a
+  broken `def`/`class` header is called; the rules still run on `ast`. The file gets a
+  `parse_issues` entry naming the skipped lines, findings in it lose 0.15 confidence, and a
+  finding whose code includes a skipped line is dropped. A file that `ast` parses never goes
+  through this path (tested on every eval post-image and this repository's sources). After an
+  unterminated triple-quoted string nothing below it is checked. If a file still cannot be parsed,
+  it is a `parse_issues` entry and the other files are still checked.
 - **Output**: text, JSON (`AuditReport`, a Pydantic v2 model; schema in
   [`schemas/audit_report.schema.json`](schemas/audit_report.schema.json)) or SARIF 2.1.0 for GitHub
   code scanning, with CWE tags, `security-severity`, 1-based code-point columns and a
@@ -88,30 +100,43 @@ adg scan --base origin/main --fail-on medium --format json
 Exit codes: `0` no finding at or above `--fail-on`, `1` at least one, `2` bad input (unparseable
 diff, unknown ref). `--base` uses `git diff --merge-base`, so untracked files are not included.
 
-In GitHub Actions (no packaged action yet; this calls the CLI):
+### GitHub Action
 
 ```yaml
+name: agent-diff-guard
+on: pull_request
 permissions:
   contents: read
-  security-events: write
+  security-events: write   # SARIF upload to code scanning
 jobs:
   adg:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - run: pip install "git+https://github.com/foxfordkz-cyber/agent-diff-guard"
-      - run: adg scan --base origin/${{ github.base_ref }} --format sarif --output adg.sarif
-      - if: always()
-        uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: adg.sarif
-          category: agent-diff-guard
+          fetch-depth: 0   # the scan diffs against merge-base(base, HEAD)
+      - uses: foxfordkz-cyber/agent-diff-guard@main
 ```
+
+`@main` is the only ref that exists today; once a release is tagged, pin that tag or its commit
+SHA instead. The action installs the scanner from its own ref into a separate virtualenv, runs
+`adg scan --base <pull request base SHA>`, uploads the SARIF file to code scanning, and then fails
+the step if there is a finding at or above `fail-on`. The upload happens before the gate, so the
+alerts are visible on a failing run.
+
+| Input | Default | |
+|---|---|---|
+| `base` | the pull request's base SHA | ref or SHA to diff against; required outside `pull_request` |
+| `fail-on` | `high` | `critical`, `high`, `medium` or `low` |
+| `upload-sarif` | `true` | set `false` for fork pull requests, whose token cannot write alerts |
+| `category` | `agent-diff-guard` | code scanning category |
+| `sarif-file` | `$RUNNER_TEMP/agent-diff-guard.sarif` | |
+| `python-version` | `3.13` | set up with `actions/setup-python`, which also changes the job's default Python |
+
+Outputs: `exit-code` (`0` or `1`, as the CLI) and `sarif-file`. A shallow checkout without the
+merge base stops the step with an error that asks for `fetch-depth: 0`.
+[`.github/workflows/adg.yml`](.github/workflows/adg.yml) runs this action (`uses: ./`) on this
+repository's own pull requests.
 
 ### MCP server
 
@@ -180,8 +205,22 @@ same author as the rules, with the rules in mind, so a perfect score here says t
 the spec says on 25 small synthetic PRs, nothing about real-world precision. The tests in
 `tests/test_detectors.py` include, for each rule added in pass 2, a case the rule is known to miss,
 marked `xfail(strict=True)` (a timeout parameter defaulting to `None`, a URL stored by one handler
-and fetched by another, a system message added with `.append()`, …). A held-out set of real agent
-PRs is the next thing the numbers need.
+and fetched by another, a system message added with `.append()`, …).
+
+### Accuracy on real agent PRs
+
+The only accuracy figure for this project comes from [`evals/real/`](evals/real/): 20 public PRs
+written by Copilot, Devin, Claude Code, Cursor and Codex, chosen by a rule fixed in advance, every
+added line read and labelled by hand.
+
+- adg reported 1 finding in 3,060 added Python lines, and it matched its rule's documented pattern:
+  precision 1 of 1 (95% interval 0.21 to 1.00).
+- Recall is 1 of 1 counting only the misses the labeller was sure of, and 1 of 9 counting 8
+  uncertain ones (95% interval 0.02 to 0.44).
+- 10 of the 12 rules had nothing to find in this sample.
+
+With one finding the sample cannot tell a good detector from a lucky one. Labels, SHAs, the
+selection rule and a script that re-runs the scan are in [`evals/real/`](evals/real/README.md).
 
 One check outside the eval set: `adg scan --base main` on this repository's own branches. On the
 pass-1 branch it found a false-positive class the 25 cases did not have (`from conftest import ...`
@@ -200,7 +239,6 @@ byte for byte (checked in CI), and `--check` fails CI if any generated file drif
 None of this exists in the code yet; most of it is designed in
 [ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md).
 
-- tree-sitter fallback for files that do not parse.
 - Budgeted LLM verifier that can confirm or downgrade, never add, findings.
 - Request taint for ADG004/ADG010 severity, and calls followed across functions in the same
   module (taint through helpers, a call graph for ADG002).
@@ -208,7 +246,7 @@ None of this exists in the code yet; most of it is designed in
   and `max_retries` check, ADG005's `ipaddress` sanitizer and configurable validators, ADG012's
   tool/MCP `description=` sinks and configurable untrusted sources.
 - PyPI existence check for ADG003 (to separate "not declared" from "does not exist").
-- A packaged GitHub Action and a PyPI release.
+- A PyPI release.
 
 ## Development
 
