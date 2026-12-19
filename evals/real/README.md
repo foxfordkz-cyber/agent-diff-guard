@@ -11,7 +11,7 @@ show how wide the uncertainty is.
 
 ## Numbers
 
-Scan of commit `d290432` (PR #4, `feat/pass2-rules`) on Python 3.13.18. Reproduce with
+Scan of commit `d290432` (PR #4, `feat/pass2-rules`) on Python 3.13.18. Re-run the scan (network) with
 `python evals/real/run.py --cache <dir>`.
 
 | | Count | Value | 95% Wilson interval |
@@ -36,6 +36,48 @@ Scan of commit `d290432` (PR #4, `feat/pass2-rules`) on Python 3.13.18. Reproduc
   hallucinated imports ADG003 is for. They are counted only in the second recall line.
 - **Rules never exercised.** No PR contained an occurrence of ADG001, 002, 004, 005, 006, 007, 009,
   010, 011 or 012, so this sample says nothing about those rules.
+
+## Check the numbers offline
+
+One command, no network, no install beyond Python 3.11+ (run from the repository root):
+
+```bash
+python evals/real/report.py --check
+```
+
+It rebuilds the table above from the committed [`prs.json`](prs.json) and [`labels.json`](labels.json),
+validates them, and compares the result with [`published.json`](published.json), a transcription of
+the numbers above. It exits 0 when they match, 1 when the data is invalid or a number differs, 2 when
+a file cannot be read. `--format json` prints the full report as deterministic JSON (sorted keys,
+fixed rounding, no timestamps; input files identified by a sha256 that ignores CRLF line endings).
+
+**What it is not.** It does not run adg and does not open the 20 repositories. No raw scanner output
+from the original run is committed, so the findings it scores are the ones the labeller recorded in
+`labels.json`: it recomputes the statistics of the annotations, and its output says so. To score a
+real scan, run `run.py --cache <dir> --save-results results.json` (network needed) and then
+`report.py --results results.json`, which first checks that every saved finding is labelled and every
+labelled finding was saved, and refuses to compute numbers otherwise. That mode is also a re-scoring
+of a saved run, not a fresh scan.
+
+**Method, fixed in [`report.py`](report.py) before the comparison with the published numbers was run:**
+
+- Unit: one `(rule_id, path, line)` occurrence; each line under `missed` is one occurrence.
+- TP: findings with `matches_rule_pattern` true; FP: false. FN certain / FN uncertain: missed lines
+  with `certain` true / false. `reviewer_would_ask_for_change` is tallied, not scored.
+- Precision = TP / (TP + FP). Recall has two scenarios for the uncertain misses: A treats them as not
+  real, TP / (TP + FN certain); B treats all of them as real, TP / (TP + FN certain + FN uncertain).
+- 95% interval: Wilson score interval, z = 1.96, no continuity correction, clipped to [0, 1]. It
+  assumes independent occurrences; the 8 uncertain misses come from one file, so the real uncertainty
+  is wider than shown.
+- A ratio with denominator 0 is reported as undefined (value and interval `null`), never as 0 or 1.
+- A rule is exercised when it has at least one TP, FP or miss. The report gives TP/FP/FN per rule.
+- Validation, all fatal: a PR without labels, labels or a README link for a PR outside `prs.json`,
+  a PR listed twice, a duplicate JSON key, a finding or missed line listed twice, the same
+  occurrence both reported and missed, an unknown rule id, and wrong types or values.
+
+The recomputation agrees with every published figure: 20 PRs, 3,060 added lines, 1 finding,
+TP 1 / FP 0 / FN certain 0 / FN uncertain 8, 2 of 12 rules exercised (ADG003, ADG008), and the three
+ratios and intervals in the table above.
 
 ## Other things the run showed
 

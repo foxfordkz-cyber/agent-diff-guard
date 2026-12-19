@@ -1,10 +1,12 @@
 """Re-run adg on the real-world sample and score it against the hand labels.
 
-Usage: python evals/real/run.py --cache /tmp/adg-real [--adg adg]
+Usage: python evals/real/run.py --cache /tmp/adg-real [--adg adg] [--save-results results.json]
 
 For each PR in prs.json it clones the repository (blobless), fetches the recorded head commit,
 runs `adg scan --base <base_sha>` in a worktree at that commit and compares the findings with
-labels.json. Needs network access to github.com and a few hundred MB of disk.
+labels.json. Needs network access to github.com and a few hundred MB of disk. With --save-results it
+also writes every scan's findings and parse issues to one JSON file, which `report.py --results`
+can re-score offline.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import platform
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -75,14 +78,17 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", type=Path, required=True)
     ap.add_argument("--adg", default="adg")
+    ap.add_argument("--save-results", type=Path, help="write the raw scan results here (adg-real-results/1)")
     args = ap.parse_args()
     prs: list[dict[str, Any]] = json.loads((HERE / "prs.json").read_text())
     labels: dict[str, Any] = json.loads((HERE / "labels.json").read_text())["items"]
 
     found = tp = missed_certain = missed_all = 0
     unexpected: list[str] = []
+    saved: dict[str, Any] = {}
     for pr in prs:
         report = scan(args.adg, checkout(args.cache, pr), pr["base_sha"])
+        saved[pr["id"]] = {"findings": report["findings"], "parse_issues": report["parse_issues"]}
         got = {(f["rule_id"], f["location"]["path"], f["location"]["start_line"]) for f in report["findings"]}
         lab = labels[pr["id"]]
         known = {(f["rule_id"], f["path"], f["line"]): f for f in lab["adg_findings"]}
@@ -95,6 +101,12 @@ def main() -> int:
             missed_certain += len(m["lines"]) if m["certain"] else 0
         issues = len(report["parse_issues"])
         print(f"{pr['id']:45} findings {len(got)}  parse issues {issues}")
+
+    if args.save_results is not None:
+        version = subprocess.run([args.adg, "--version"], capture_output=True, text=True).stdout.strip()
+        scanner = {"adg": args.adg, "adg_version": version or None, "python": platform.python_version()}
+        doc = {"format": "adg-real-results/1", "scanner": scanner, "results": saved}
+        args.save_results.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     print()
     print(ratio("precision", tp, found))
