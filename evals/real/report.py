@@ -3,7 +3,7 @@
 Usage:
     python evals/real/report.py                      # short readable report
     python evals/real/report.py --format json        # deterministic JSON
-    python evals/real/report.py --check              # exit 1 unless it matches published.json
+    python evals/real/report.py --check              # exit 0 only if it matches published.json
     python evals/real/report.py --results saved.json # also score a saved scanner run
 
 This script never runs the scanner and never touches the network. By default it reads only
@@ -11,6 +11,11 @@ prs.json and labels.json, so it recomputes the statistics of the annotations: th
 scores are the ones the labeller recorded in labels.json from the scan described in README.md.
 With --results it also reads a file written by `run.py --save-results`, checks that the saved
 findings agree with the labels and scores the saved findings. Neither mode is a fresh scan.
+
+Exit codes: 0 success; 1 invalid prs.json/labels.json/results, or (--check) a published number that
+differs; 2 prs.json, labels.json or results unreadable or not JSON; 3 (--check only) published.json
+missing, not JSON or not a complete, well-typed snapshot. Without --check a broken published.json is
+shown in the report and does not change the exit code; a missing one gives no comparison.
 
 Methodology (fixed before the comparison with published.json was run; see METHODOLOGY below):
 
@@ -74,8 +79,21 @@ RULE_ID = re.compile(r"^ADG\d{3}$")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 
 
+EXIT_OK, EXIT_INVALID, EXIT_UNREADABLE, EXIT_SNAPSHOT = 0, 1, 2, 3
+
+# The complete published snapshot: every key is required and no other key is allowed.
+PUBLISHED_TOP = ("counts", "ratios", "source")
+PUBLISHED_COUNTS = ("findings", "fn_uncertain", "prs", "py_lines_added", "rules_exercised", "rules_known")
+PUBLISHED_RATIOS = ("precision", "recall_certain", "recall_with_uncertain")
+PUBLISHED_RATIO_FIELDS = ("ci95_2dp", "denominator", "numerator", "value_2dp")
+
+
 class InputError(Exception):
     """An input file is missing or is not JSON at all; nothing can be reported."""
+
+
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"non-finite number {name} is not allowed")
 
 
 # ---------------------------------------------------------------- loading
@@ -100,8 +118,12 @@ def load_json(path: Path, problems: list[dict[str, str]]) -> tuple[Any, str]:
     except OSError as e:
         raise InputError(f"cannot read {path}: {e.strerror}") from e
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys(path.name, problems))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        data = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_no_duplicate_keys(path.name, problems),
+            parse_constant=_reject_constant,
+        )
+    except (UnicodeDecodeError, ValueError) as e:
         raise InputError(f"{path} is not valid UTF-8 JSON: {e}") from e
     digest = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
     return data, digest
@@ -457,9 +479,110 @@ def build_report(
     return report
 
 
+def _is_number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _exact_keys(where: str, obj: Any, keys: tuple[str, ...], problems: list[dict[str, str]]) -> bool:
+    if not isinstance(obj, dict):
+        problems.append(_problem("snapshot_bad_type", f"{where}: expected an object"))
+        return False
+    for k in sorted(set(keys) - set(obj)):
+        problems.append(_problem("snapshot_missing_key", f"{where}: required key {k!r} is missing"))
+    for k in sorted(set(obj) - set(keys)):
+        problems.append(_problem("snapshot_unknown_key", f"{where}: unknown key {k!r}"))
+    return set(obj) == set(keys)
+
+
+def validate_published(published: Any, problems: list[dict[str, str]]) -> None:
+    """Check that published.json is one complete, well-typed snapshot. Records problems; never raises."""
+    _exact_keys("published.json", published, PUBLISHED_TOP, problems)
+    if not isinstance(published, dict):
+        return
+    if "source" in published and (not isinstance(published["source"], str) or not published["source"].strip()):
+        problems.append(_problem("snapshot_bad_value", "published.json source: must be a non-empty string"))
+    if "counts" in published:
+        counts_ = published["counts"]
+        _exact_keys("published.json counts", counts_, PUBLISHED_COUNTS, problems)
+        for name in sorted(set(counts_) & set(PUBLISHED_COUNTS)) if isinstance(counts_, dict) else []:
+            v = counts_[name]
+            if not _is_int(v) or v < 0:
+                problems.append(
+                    _problem("snapshot_bad_value", f"published.json counts.{name}: must be a non-negative integer")
+                )
+    ratios = published.get("ratios")
+    if "ratios" not in published:
+        return
+    _exact_keys("published.json ratios", ratios, PUBLISHED_RATIOS, problems)
+    if not isinstance(ratios, dict):
+        return
+    for name in sorted(set(ratios) & set(PUBLISHED_RATIOS)):
+        where = f"published.json ratios.{name}"
+        r = ratios[name]
+        if not _exact_keys(where, r, PUBLISHED_RATIO_FIELDS, problems):
+            continue
+        k, n, value, ci = r["numerator"], r["denominator"], r["value_2dp"], r["ci95_2dp"]
+        if not (_is_int(k) and _is_int(n) and 0 <= k <= n):
+            problems.append(
+                _problem("snapshot_bad_value", f"{where}: numerator and denominator must be integers, 0 <= k <= n")
+            )
+            continue
+        if n == 0:
+            if value is not None or ci is not None:
+                problems.append(
+                    _problem("snapshot_bad_value", f"{where}: denominator 0 needs value_2dp and ci95_2dp null")
+                )
+            continue
+        if not _is_number(value) or not 0 <= value <= 1:
+            problems.append(_problem("snapshot_bad_value", f"{where}: value_2dp must be a finite number in [0, 1]"))
+            continue
+        if round(k / n, 2) != value:
+            problems.append(_problem("snapshot_bad_value", f"{where}: value_2dp is not numerator/denominator to 2 dp"))
+        if not (isinstance(ci, list) and len(ci) == 2 and all(_is_number(x) for x in ci)):
+            problems.append(_problem("snapshot_bad_value", f"{where}: ci95_2dp must be a list of 2 finite numbers"))
+            continue
+        lo, hi = ci
+        if not 0 <= lo <= value <= hi <= 1:
+            problems.append(
+                _problem("snapshot_bad_value", f"{where}: ci95_2dp must satisfy 0 <= low <= value <= high <= 1")
+            )
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equality that does not let True stand for 1 (or False for 0)."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b, strict=True))
+    if _is_number(a) and _is_number(b):
+        return bool(a == b)
+    return type(a) is type(b) and bool(a == b)
+
+
 def compare(report: dict[str, Any], published_path: Path) -> dict[str, Any]:
     """Compare the recomputed numbers with the published ones. Run after the metrics, never feeds back."""
-    published = json.loads(published_path.read_text(encoding="utf-8"))
+    rule = (
+        "counts must be equal; ratios must have equal numerator and denominator, and value and "
+        "interval equal after rounding to 2 decimals, as published"
+    )
+    snapshot_problems: list[dict[str, str]] = []
+    try:
+        published, _ = load_json(published_path, snapshot_problems)
+    except InputError as e:
+        snapshot_problems.append(_problem("snapshot_unreadable", str(e)))
+        published = None
+    if published is not None:
+        validate_published(published, snapshot_problems)
+    if snapshot_problems:
+        return {
+            "source": published.get("source") if isinstance(published, dict) else None,
+            "rule": rule,
+            "all_match": False,
+            "rows": [],
+            "snapshot_problems": sorted(snapshot_problems, key=lambda p: (p["code"], p["message"])),
+        }
     rows: list[dict[str, Any]] = []
     recomputed_counts = {
         "prs": report["sample"]["prs"],
@@ -471,7 +594,7 @@ def compare(report: dict[str, Any], published_path: Path) -> dict[str, Any]:
     }
     for name, want in sorted(published["counts"].items()):
         got = recomputed_counts.get(name)
-        rows.append({"metric": name, "published": want, "recomputed": got, "match": got == want})
+        rows.append({"metric": name, "published": want, "recomputed": got, "match": _same(got, want)})
     for name, want in sorted(published["ratios"].items()):
         r = report["overall"][name]
         got_ci = None if r["ci95"] is None else [round(x, 2) for x in r["ci95"]]
@@ -481,12 +604,12 @@ def compare(report: dict[str, Any], published_path: Path) -> dict[str, Any]:
             "value_2dp": None if r["value"] is None else round(r["value"], 2),
             "ci95_2dp": got_ci,
         }
-        rows.append({"metric": name, "published": want, "recomputed": got, "match": got == want})
+        rows.append({"metric": name, "published": want, "recomputed": got, "match": _same(got, want)})
+    complete = sorted(r["metric"] for r in rows) == sorted(PUBLISHED_COUNTS + PUBLISHED_RATIOS)
     return {
         "source": published.get("source"),
-        "rule": "counts must be equal; ratios must have equal numerator and denominator, and value and "
-        "interval equal after rounding to 2 decimals, as published",
-        "all_match": all(r["match"] for r in rows),
+        "rule": rule,
+        "all_match": complete and bool(rows) and all(r["match"] for r in rows),
         "rows": rows,
     }
 
@@ -545,7 +668,14 @@ def to_text(report: dict[str, Any]) -> str:
         c = rules["per_rule"][r]
         out.append(f"| {r} | {c['tp']} | {c['fp']} | {c['fn_certain']} | {c['fn_uncertain']} |")
     cmp_ = report["comparison_with_published"]
-    if cmp_ is not None:
+    if cmp_ is not None and "snapshot_problems" in cmp_:
+        out += [
+            "",
+            f"comparison with published numbers: INVALID published.json, {len(cmp_['snapshot_problems'])} "
+            "problem(s); nothing compared",
+        ]
+        out += [f"  [{p['code']}] {p['message']}" for p in cmp_["snapshot_problems"]]
+    elif cmp_ is not None:
         out += [
             "",
             f"comparison with published numbers ({cmp_['source']}): "
@@ -563,7 +693,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--format", choices=["text", "json"], default="text")
     ap.add_argument("--results", type=Path, help="saved scanner results written by run.py --save-results")
-    ap.add_argument("--check", action="store_true", help="exit 1 unless the numbers match published.json")
+    ap.add_argument("--check", action="store_true", help="exit 0 only if the numbers match published.json")
     ap.add_argument("--data-dir", type=Path, default=HERE, help=argparse.SUPPRESS)
     ap.add_argument("--rules-dir", type=Path, default=ROOT / "docs" / "rules", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
@@ -580,14 +710,27 @@ def main(argv: list[str] | None = None) -> int:
         )
     except InputError as e:
         print(f"error: {e}", file=sys.stderr)
-        return 2
+        return EXIT_UNREADABLE
     sys.stdout.write(to_json(report) if args.format == "json" else to_text(report))
     if not report["valid"]:
-        return 1
-    if args.check:
-        cmp_ = report["comparison_with_published"]
-        return 0 if cmp_ is not None and cmp_["all_match"] else 1
-    return 0
+        print(f"error: {len(report['problems'])} problem(s) in the input data; no metrics computed", file=sys.stderr)
+        return EXIT_INVALID
+    if not args.check:
+        return EXIT_OK
+    cmp_ = report["comparison_with_published"]
+    if cmp_ is None:
+        print(f"error: --check needs {d / 'published.json'}, which does not exist", file=sys.stderr)
+        return EXIT_SNAPSHOT
+    if "snapshot_problems" in cmp_:
+        first = cmp_["snapshot_problems"][0]["message"]
+        n = len(cmp_["snapshot_problems"])
+        print(f"error: published.json is not a valid snapshot ({n} problem(s)), first: {first}", file=sys.stderr)
+        return EXIT_SNAPSHOT
+    if not cmp_["all_match"]:
+        diffs = [r["metric"] for r in cmp_["rows"] if not r["match"]]
+        print(f"error: recomputed numbers differ from published.json: {', '.join(diffs)}", file=sys.stderr)
+        return EXIT_INVALID
+    return EXIT_OK
 
 
 if __name__ == "__main__":

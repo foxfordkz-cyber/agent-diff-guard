@@ -48,7 +48,11 @@ python evals/real/report.py --check
 It rebuilds the table above from the committed [`prs.json`](prs.json) and [`labels.json`](labels.json),
 validates them, and compares the result with [`published.json`](published.json), a transcription of
 the numbers above. It exits 0 when they match, 1 when the data is invalid or a number differs, 2 when
-a file cannot be read. `--format json` prints the full report as deterministic JSON (sorted keys,
+`prs.json` or `labels.json` cannot be read, and 3 when `published.json` is missing, is not JSON, or is
+not a complete snapshot: every count and ratio present, no unknown key, no duplicate key, integers
+(not `true`) for counts, finite numbers, `value_2dp` equal to numerator/denominator, an interval that
+contains it, and `null` value and interval for a zero denominator. Each failure prints one `error:`
+line on stderr. Without `--check` a missing or broken `published.json` does not change the exit code. `--format json` prints the full report as deterministic JSON (sorted keys,
 fixed rounding, no timestamps; input files identified by a sha256 that ignores CRLF line endings).
 
 **What it is not.** It does not run adg and does not open the 20 repositories. No raw scanner output
