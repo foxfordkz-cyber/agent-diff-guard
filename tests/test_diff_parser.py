@@ -86,3 +86,26 @@ def test_pre_image_is_rebuilt_from_the_post_image_and_hunks(repo: Repo) -> None:
     files = {f.path: f for f in parse_unified_diff(repo.diff())}
     assert files["m.py"].pre_image(after) == before
     assert files["new.py"].pre_image("x = 1\n") is None
+
+
+@pytest.mark.parametrize(
+    ("header", "minus", "plus", "expected"),
+    [
+        ("i/pkg/a.py w/pkg/a.py", "i/pkg/a.py", "w/pkg/a.py", "pkg/a.py"),  # diff.mnemonicPrefix
+        ("c/pkg/a.py i/pkg/a.py", "c/pkg/a.py", "i/pkg/a.py", "pkg/a.py"),
+        ("b/a.py b/a.py", "b/a.py", "b/a.py", "b/a.py"),  # diff.noprefix, directory named b
+        ("w/a.py w/a.py", "w/a.py", "w/a.py", "w/a.py"),
+        ("a/b/a.py b/b/a.py", "a/b/a.py", "b/b/a.py", "b/a.py"),
+    ],
+)
+def test_prefixes_follow_the_git_header(header: str, minus: str, plus: str, expected: str) -> None:
+    text = f"diff --git {header}\nindex 1..2 100644\n--- {minus}\n+++ {plus}\n@@ -1 +1 @@\n-x\n+y\n"
+    [fd] = parse_unified_diff(text)
+    assert (fd.path, fd.old_path) == (expected, expected)
+
+
+def test_pre_image_counts_lines_like_git() -> None:
+    post = "a = 1\n\x0c\nb = 2\nc = 3\n"  # a form feed ends a line for str.splitlines(), not for git
+    text = "--- a/f.py\n+++ b/f.py\n@@ -4 +4 @@\n-c = 0\n+c = 3\n"
+    [fd] = parse_unified_diff(text)
+    assert fd.pre_image(post) == "a = 1\n\x0c\nb = 2\nc = 0\n"

@@ -8,7 +8,7 @@ from __future__ import annotations
 from textwrap import dedent
 
 import pytest
-from conftest import Repo, ScanChange, hits
+from conftest import Repo, ScanChange, hits, only
 
 from agent_diff_guard.engine import MemorySource, scan
 from agent_diff_guard.models import Severity
@@ -197,6 +197,35 @@ def test_adg004_string_built_sql(scan_change: ScanChange) -> None:
     assert hits(report) == [("ADG004", 7), ("ADG004", 9), ("ADG004", 10), ("ADG004", 12)]
 
 
+def test_adg004_local_constants_and_numbers_are_not_values_to_bind(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "db.py": src("""
+        TABLE = "users"
+
+        def safe(cur, secure, rows, n):
+            column = "is_secure" if secure else "secure"
+            offset = 0
+            for table in ("a", "b"):
+                cur.execute(f"select {column} from {table} limit 10 offset {offset}")
+                offset += 10
+            cur.execute(f"select * from {TABLE} limit {int(n)}")
+            cur.execute("select %d" % len(rows))
+
+        def unsafe(cur, TABLE, column, rows):
+            cur.execute(f"select * from {TABLE}")
+            order = "id"
+            if column:
+                order = column
+            cur.execute(f"select * from t order by {order}")
+            for name in rows:
+                cur.execute(f"select * from {name}")
+    """)
+        }
+    )
+    assert hits(report) == [("ADG004", 13), ("ADG004", 17), ("ADG004", 19)]
+
+
 def test_adg004_augmented_assignment_is_missed(scan_change: ScanChange) -> None:
     # Pass-1 limit: only `name = ...` is followed; `q += user` is not.
     report = scan_change(
@@ -347,6 +376,69 @@ def test_adg006_secrets_redacted_and_placeholders_ignored(scan_change: ScanChang
     dumped = report.model_dump_json()
     assert secret not in dumped and secret[::-1] not in dumped
     assert f"<REDACTED len={len(secret)}>" in dumped
+
+
+def test_adg006_text_about_tokens_is_not_a_token(scan_change: ScanChange) -> None:
+    # Every value here was reported as a critical credential on a published package.
+    report = scan_change(
+        {
+            "consts.py": src("""
+        GEN_AI_USAGE_INPUT_TOKENS = "gen_ai.usage.input_tokens"
+        AUTH_TOKENS_UNAVAILABLE = "AuthTokensUnavailable"
+        REVISION_SCRIPT_TOKEN = "REVISION_SCRIPT_FILENAME"
+        REASON_CSRF_TOKEN_MISSING = "CSRF token missing."
+        TOKENS_WEEKLY_TOOLTIP = "Number of tokens processed weekly by users 24/7"
+        subject_token_type = "urn:ietf:params:oauth:token-type:id_token"
+        RESET_PASSWORD_TEMPLATE = "account.password_reset_done"
+        PASSWORD_MANAGER_CLIENT_2FA_BIND = "PasswordManagerClient2faBind"
+        next_page_token = "eyJpZCI6MTIzNDU2Nzg5MH0k"
+        CLIENT_SECRET_ENV = "ACME_BILLING_CLIENT_ID"
+        AWS_KEY_IN_DOCS = "AKIAIOSFODNN7EXAMPLE"
+        PEM_HEADER = "-----BEGIN PRIVATE KEY-----"
+    """)
+        }
+    )
+    assert hits(report) == []
+
+
+def test_adg006_llm_provider_keys_and_word_passwords_are_reported(scan_change: ScanChange) -> None:
+    # Assembled here so that no scanner takes this test file for a leak.
+    body = "h7Kp2Qm9Lx4Rt8Zv1Wn6By3Cs5Jd0FgT4uVwXyZa"
+    keys = ["sk-" + "ant-api03-" + body, "sk-" + "proj-" + body, "AI" + "za" + body[:35], "hf" + "_" + body[:34]]
+    pem = "-----BEGIN PRIVATE " + "KEY-----\\n" + body * 2
+    lines = [f'client{i} = make("{k}")' for i, k in enumerate([*keys, pem])]
+    lines.append('db = connect(password="velvet-Harbor-quick-Mango-fjord")')
+    lines.append('SECRET_KEY = "super-secret-key-change-in-production"')
+    report = scan_change({"app.py": "\n".join(lines) + "\n"})
+    assert hits(report) == [("ADG006", n) for n in range(1, 8)]
+    assert body not in report.model_dump_json()
+
+
+def test_adg006_no_finding_of_any_rule_shows_the_secret(scan_change: ScanChange) -> None:
+    # adg: ignore[ADG006] reason="made up for this test"
+    secret = "h7Kp2Qm9Lx4Rt8Zv1Wn6By3Cs5Jd0Fg"
+    pem = "-----BEGIN PRIVATE " + "KEY-----\\\\n" + secret * 2
+    report = scan_change(
+        {
+            "app.py": src(f"""
+        import requests
+
+        requests.get(url, headers=dict(api_key="{secret}")); é = 1
+        def f(db, a, headers={{"api_key": "{secret}"}}):
+            db.execute(f"select {{call(a, token='{secret}')}}")
+        KEY = "{pem}"
+        TOKEN = (
+            "{secret}"
+            "{secret}"
+        ); eval(TOKEN + x)
+    """)
+        }
+    )
+    assert {f.rule_id.value for f in report.findings} == {"ADG004", "ADG006", "ADG008", "ADG009", "ADG010"}
+    assert secret not in report.model_dump_json()
+    call = next(f.location for f in report.findings if f.rule_id.value == "ADG008")
+    assert call.snippet == 'requests.get(url, headers=dict(api_key="<REDACTED len=31>")); é = 1'
+    assert call.end_column == len(f'requests.get(url, headers=dict(api_key="{secret}"))') + 1  # of the real source
 
 
 def test_adg007_queries_that_depend_on_the_loop_item(scan_change: ScanChange) -> None:
@@ -635,6 +727,23 @@ def test_adg009_mutable_defaults(scan_change: ScanChange) -> None:
     assert by_line == {4: Severity.HIGH, 8: Severity.MEDIUM}  # `acc` is mutated and returned
 
 
+def test_adg009_fastapi_copies_the_defaults_of_a_route(scan_change: ScanChange) -> None:
+    code = """
+        from typing import Annotated
+        from fastapi import FastAPI, Query
+
+        app = FastAPI()
+
+        @app.get("/items")
+        def items(q: Annotated[list[str], Query()] = []):
+            return q
+
+        def helper(q=[]):
+            return q
+    """
+    assert hits(scan_change({"api.py": src(code)})) == [("ADG009", 10)]
+
+
 def test_adg009_default_on_an_unchanged_signature_is_out_of_scope(scan_change: ScanChange) -> None:
     pre = {"util.py": "def f(key, cache={}):\n    return cache.get(key)\n"}
     post = {"util.py": "def f(key, cache={}):\n    value = cache.get(key)\n    return value\n"}
@@ -727,6 +836,11 @@ def test_adg010_unsafe_loaders(scan_change: ScanChange) -> None:
         }
     )
     assert hits(report) == [("ADG010", 7), ("ADG010", 8), ("ADG010", 9), ("ADG010", 10)]
+
+
+def test_adg010_a_round_trip_of_the_programs_own_object_is_not_reported(scan_change: ScanChange) -> None:
+    code = "import pickle\ncopy = pickle.loads(pickle.dumps(obj, 5))\nbad = pickle.loads(blob)\n"
+    assert hits(scan_change({"app.py": code})) == [("ADG010", 3)]
 
 
 def test_adg011_shadowing_stubs_and_unreachable_code(scan_change: ScanChange) -> None:
@@ -847,6 +961,295 @@ def test_adg011_declarations_and_alternatives_are_not_reported(scan_change: Scan
     assert [f for f in report.findings if f.rule_id.value == "ADG011"] == []
 
 
+def test_adg004_names_cannot_be_bound_parameters(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "db.py": src("""
+        from settings import TABLE
+
+        class Store:
+            def setting(self, cur, key):
+                cur.execute("select v from {t} where k = %s".format(t=self.table), (key,))
+                cur.execute("delete from %s where a like '%%x'" % self.table)
+                cur.execute(f"drop table if exists {TABLE}")
+
+            def caller(self, cur, table, key):
+                cur.execute("select v from " + table)
+                cur.execute(f"select v from {self.table} where k = '{key}'")
+                cur.execute(f"select v from t order by {self.order}, {key}")
+    """)
+        }
+    )
+    found = {f.location.start_line: (f.severity, "bound parameters" in f.message) for f in only(report, "ADG004")}
+    name, value = (Severity.MEDIUM, False), (Severity.HIGH, True)
+    assert found == {5: name, 6: name, 7: name, 10: (Severity.HIGH, False), 11: value, 12: value}
+
+
+def test_adg004_text_that_is_not_sql_and_numbers(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "cli.py": src("""
+        def run(tester, cur, name, hours, minutes):
+            tester.execute(f"install --all {name}")
+            zone = f"{hours:+d}:{minutes:02d}"
+            cur.execute(f"SET time_zone = '{zone}'")
+            cur.execute(f"SET time_zone = '{name:>8}'")
+            cur.execute(f"{name} {hours}")
+    """)
+        }
+    )
+    assert [f.location.start_line for f in only(report, "ADG004")] == [5, 6]
+
+
+def test_adg006_names_and_public_keys_are_not_secrets(scan_change: ScanChange) -> None:
+    body = "F8JMNjW1i2KbGUTaW1unnDdLSPCoyc52SGRU0JecaUh"
+    lines = [
+        f'POSTHOG_API_KEY = "phc_{body}"',
+        'SECRET_ARN = "arn:aws:secretsmanager:eu-north-1:123456789012:secret:db-AbCdEf"',
+        'SECRET_BLOCK = "turbopuffer-api-key"',
+        f'OTHER_API_KEY = "{body}"',
+    ]
+    assert hits(scan_change({"settings.py": "\n".join(lines) + "\n"})) == [("ADG006", 4)]
+
+
+def test_adg007_a_python_set_is_not_a_related_manager(scan_change: ScanChange) -> None:
+    code = src("""
+        from django.db import models
+
+        def f(authors, wanted):
+            for a in authors:
+                if a.type_set.isdisjoint(wanted):
+                    print(a.book_set.count())
+    """)
+    assert hits(scan_change({"q.py": code})) == [("ADG007", 6)]
+
+
+def test_adg010_tests_unpickle_and_evaluate_their_own_data(scan_change: ScanChange) -> None:
+    code = "import pickle\nimport yaml\n\neval(repr(x))\npickle.loads(blob)\nyaml.load(text)\n"
+    assert hits(scan_change({"tests/test_x.py": code})) == [("ADG010", 6)]  # PyYAML 6 raises TypeError
+    assert hits(scan_change({"x.py": code})) == [("ADG010", 4), ("ADG010", 5), ("ADG010", 6)]
+
+
+def test_adg011_a_decorator_that_registers_the_function_keeps_it(scan_change: ScanChange) -> None:
+    code = src("""
+        import functools
+        import pytest
+
+        @mcp.tool(version="1")
+        def charge(a):
+            return a
+        @mcp.tool(version="2")
+        def charge(a):
+            return a + 1
+
+        @functools.cache
+        def total(a):
+            return a
+        @functools.cache
+        def total(a):
+            return a + 1
+
+        @pytest.mark.slow
+        def test_a():
+            assert total(1)
+        def test_a():
+            assert total(2)
+    """)
+    assert [f.location.start_line for f in only(scan_change({"tools.py": code}), "ADG011")] == [15, 21]
+    flask = "from flask import Flask\n" + code  # raises "View function mapping is overwriting an existing endpoint"
+    assert [f.location.start_line for f in only(scan_change({"views.py": flask}), "ADG011")] == [9, 16, 22]
+
+
+def test_adg010_loaders_and_setup_scripts(scan_change: ScanChange) -> None:
+    code = src("""
+        import yaml
+        from project.yaml import OwnLoader
+
+        class Strict(yaml.SafeLoader):
+            pass
+
+        class Loose(yaml.Loader):
+            pass
+
+        def read(f):
+            return yaml.load(f, Loader=Strict), yaml.load(f, Loader=yaml.UnsafeLoader)
+
+        def other(f):
+            return yaml.load(f, Loader=OwnLoader)
+
+        def loose(f):
+            return yaml.load(f, Loader=Loose)
+    """)
+    version = 'scope = {}\nwith open("pkg/version.py") as f:\n    exec(f.read(), scope)\n'
+    report = scan_change({"load.py": code, "setup.py": version, "plugin.py": version})
+    found = {(f.location.path, f.location.start_line): f.severity for f in only(report, "ADG010")}
+    assert found == {
+        ("load.py", 11): Severity.HIGH,
+        ("load.py", 14): Severity.MEDIUM,  # another file defines it: it may be a safe one
+        ("load.py", 17): Severity.HIGH,
+        ("plugin.py", 3): Severity.HIGH,
+    }
+
+
+def test_adg009_and_adg011_skip_declarations(scan_change: ScanChange) -> None:
+    code = src("""
+        import sys
+        from project.compat import typing as t
+        from typing import TYPE_CHECKING
+
+        class Client:
+            if sys.version_info >= (3, 11) and TYPE_CHECKING:
+                def get(self, url: str) -> bytes: ...
+            else:
+                def get(self, url):
+                    return url
+
+            @t.overload
+            def put(self, url: str, tags=[]) -> bytes: ...
+            @t.overload
+            def put(self, url: bytes, tags=[]) -> bytes: ...
+            def put(self, url, tags=()):
+                return url
+
+        def stub(url: str) -> bytes: ...
+    """)
+    assert [n for rule, n in hits(scan_change({"client.py": code})) if rule != "ADG003"] == [19]
+    assert {rule for rule, _ in hits(scan_change({"tests/test_client.py": code}))} == {"ADG003"}
+
+
+def test_adg010_only_the_module_and_only_data_from_outside(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "load.py": src("""
+        import marshal
+        from ruamel.yaml import YAML
+
+        yaml = YAML(typ="safe")
+
+        def read(f):
+            return yaml.load(f)
+
+        def make():
+            code = ("def f(*, a):"
+                    "    return a")
+            scope = {}
+            exec(code, {}, scope)
+            return scope["f"]
+
+        def run(code):
+            exec(code)
+
+        def restore(data):
+            return marshal.loads(data)
+
+        def store(data, f):
+            marshal.dump(data, f)
+    """)
+        }
+    )
+    found = [(f.location.start_line, f.message) for f in report.findings if f.rule_id.value == "ADG010"]
+    assert [line for line, _ in found] == [17, 20]
+    assert "can crash the interpreter" in found[1][1]  # marshal does not run code, unlike pickle
+
+
+def test_adg011_refusals_mixins_and_empty_generators_are_deliberate(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "query.py": src("""
+        class Query:
+            def where(self, *parts):
+                return [self, *parts]
+            def limit(self, n):
+                return [self, n]
+
+        class Insert(Query):
+            def where(self, *parts):
+                raise NotImplementedError("INSERT cannot have a WHERE clause")
+            def limit(self, n):
+                raise NotImplementedError("limit is not implemented yet")
+
+        class Redirects:
+            def send(self, request) -> bytes: ...
+            def close(self) -> bytes: ...
+
+        class Session(Redirects):
+            def send(self, request) -> bytes:
+                return bytes(request)
+
+        def nothing():
+            if False:
+                yield
+    """)
+        }
+    )
+    assert [f.location.start_line for f in report.findings if f.rule_id.value == "ADG011"] == [10, 15]
+
+
+def test_adg011_overrides_and_redefinitions_that_do_work(scan_change: ScanChange) -> None:
+    report = scan_change(
+        {
+            "work.py": src("""
+        import abc
+        from typing import TYPE_CHECKING
+
+        class Base:
+            def kind(self):
+                return "base"
+            def rotate(self):
+                raise NotImplementedError("subclasses")
+            def on_text(self):
+                pass
+
+        class Child(Base):
+            def kind(self):
+                return "child"
+            def rotate(self):
+                raise NotImplementedError
+            def on_text(self):
+                pass
+
+        class Job:
+            @hybrid_property
+            def duration(self):
+                return self.end - self.start
+            @duration.expression
+            def duration(cls):
+                return cls.end - cls.start
+            if TYPE_CHECKING:
+                def typed(self) -> int: ...
+
+        @bindings.add("c-x")
+        def _(event):
+            event.exit()
+        @bindings.add("c-y")
+        def _(event):
+            event.yank()
+
+        def probe(check):
+            class Module:
+                app = 1
+            check(Module)
+            class Module:
+                app = 2
+            check(Module)
+
+        def done():
+            raise RuntimeError("no")
+            pass
+
+        class Sender(abc.ABC):
+            @abc.abstractmethod
+            def send(self): ...
+
+        class Email(Sender):
+            def send(self):
+                raise NotImplementedError
+    """)
+        }
+    )
+    assert hits(report) == [("ADG011", 54)]  # Email.send: the abstract method was never written
+
+
 @pytest.mark.xfail(strict=True, reason="no control-flow graph: an if/else whose branches both return is not followed")
 def test_adg011_code_after_an_exhaustive_if_is_missed(scan_change: ScanChange) -> None:
     report = scan_change(
@@ -882,6 +1285,64 @@ def test_syntax_error_is_a_parse_issue_and_other_files_still_scan(scan_change: S
 def test_columns_are_code_points_not_bytes(scan_change: ScanChange) -> None:
     report = scan_change({"m.py": 'import pickle\nx = "é"; pickle.loads(b"")\n'})
     assert report.findings[0].location.start_column == 10  # bytes would say 11: "é" is 2 bytes
+
+
+def test_a_byte_order_mark_does_not_hide_the_file(scan_change: ScanChange) -> None:
+    report = scan_change({"app.py": "\ufeffimport pickle\npickle.loads(x)\n"})
+    assert hits(report) == [("ADG010", 2)] and report.parse_issues == []
+
+
+def test_a_removed_timeout_is_found_in_a_file_with_a_byte_order_mark(scan_change: ScanChange) -> None:
+    pre = "\ufeffimport httpx\nhttpx.get(u, timeout=5)\n"
+    report = scan_change({"app.py": pre.replace(", timeout=5", "")}, {"app.py": pre})
+    assert hits(report) == [("ADG008", 2)]
+
+
+def test_snippets_after_a_form_feed_show_the_reported_line(scan_change: ScanChange) -> None:
+    report = scan_change({"app.py": "x = 1\n\x0c\ny = 2\ndef f(a=[]):\n    return a\n"})
+    [f] = report.findings
+    assert (f.location.start_line, f.location.snippet) == (4, "def f(a=[]):")
+
+
+def test_adg006_in_tests_only_a_vendor_key_stops_the_merge(scan_change: ScanChange) -> None:
+    body = "h7Kp2Qm9Lx4Rt8Zv1Wn6By3Cs5Jd0FgT4uVwXyZa"
+    code = "\n".join(
+        [
+            f'VENDOR = "{"gh" + "p_" + body[:36]}"',
+            f'PEM = "{"-----BEGIN PRIVATE " + "KEY-----"}\\n{body * 2}"',
+            f'API_TOKEN = "{body[:24]}"',
+            'CLIENT_SECRET = "signing-value-nobody-else-has"',
+            'OTHER_SECRET = "wrong_secret_that_does_not_match"',
+        ]
+    )
+    report = scan_change({"tests/test_auth.py": code + "\n"})
+    found = {f.location.start_line: f.severity for f in report.findings}
+    assert found == {1: Severity.CRITICAL, 2: Severity.MEDIUM, 3: Severity.MEDIUM}
+    report = scan_change({"auth.py": code + "\n"})
+    assert {f.location.start_line: f.severity for f in report.findings} == dict.fromkeys(
+        (1, 2, 3, 4), Severity.CRITICAL
+    )
+
+
+def test_test_code_is_one_level_milder_except_for_imports(scan_change: ScanChange) -> None:
+    code = 'import requests\nimport nope_pkg\nTOKEN = "h7Kp2Qm9Lx4Rt8Zv1Wn6By3"\nrequests.get(x)\n'
+    in_test = {f.rule_id.value: f.severity for f in scan_change({"tests/test_app.py": code}).findings}
+    assert in_test == {"ADG008": Severity.LOW, "ADG003": Severity.HIGH, "ADG006": Severity.MEDIUM}
+    in_app = {f.rule_id.value: f.severity for f in scan_change({"testing_tools.py": code}).findings}
+    assert in_app["ADG008"] == Severity.MEDIUM
+
+
+def test_a_very_long_message_is_cut(scan_change: ScanChange) -> None:
+    long = "{a}" + "".join(f"{{b_{'x' * 600}{i}}}" for i in range(3))
+    report = scan_change({"app.py": f"def f(db, a):\n    db.execute(f'{long}')\n"})
+    assert hits(report) == [("ADG004", 2)] and len(report.findings[0].message) == 1000
+
+
+def test_a_file_nested_too_deeply_does_not_stop_the_others(scan_change: ScanChange) -> None:
+    deep = "x = " + " + ".join(["a"] * 50_000) + "\n"
+    report = scan_change({"deep.py": deep, "app.py": "import pickle\npickle.loads(x)\n"})
+    assert hits(report) == [("ADG010", 2)] and report.files_scanned == ["app.py"]
+    assert [(p.path, "too deeply" in p.message) for p in report.parse_issues] == [("deep.py", True)]
 
 
 def test_adg012_outside_text_in_system_instructions(scan_change: ScanChange) -> None:

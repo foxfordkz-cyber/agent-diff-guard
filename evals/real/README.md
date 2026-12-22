@@ -12,7 +12,8 @@ show how wide the uncertainty is.
 ## Numbers
 
 Scan of commit `d290432` (PR #4, `feat/pass2-rules`) on Python 3.13.18. Reproduce with
-`python evals/real/run.py --cache <dir>`.
+`python evals/real/run.py --cache <dir>`. The rules have changed since then and the scan has not been
+repeated, so these numbers do not describe the current code.
 
 | | Count | Value | 95% Wilson interval |
 |---|---|---|---|

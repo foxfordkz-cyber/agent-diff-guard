@@ -17,19 +17,34 @@ from agent_diff_guard.evaluate import render_table, run
 from agent_diff_guard.models import AuditReport, Severity
 from agent_diff_guard.sarif import to_sarif
 
+GIT_TIMEOUT_SECONDS = 300
 
-def _git_diff(root: Path, base: str) -> str:
-    if base.startswith("-"):
-        raise ValueError(f"invalid ref: {base!r}")
-    # merge-base of `base` and HEAD, compared with the work tree: what this branch changes.
+
+def _git(root: Path, *args: str) -> str:
     out = subprocess.run(  # noqa: S603 - fixed argv, no shell; the ref cannot be an option
-        ["git", "-C", str(root), "diff", "--no-color", "--no-ext-diff", "-M", "--merge-base", base, "--"],  # noqa: S607
+        ["git", "-C", str(root), *args],  # noqa: S607
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",  # the diff of a file that is not UTF-8
+        timeout=GIT_TIMEOUT_SECONDS,
     )
     return out.stdout
+
+
+# The user's git config can change what `git diff` prints; the scan must not depend on it.
+_DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/"]
+
+
+def _git_diff(root: Path, base: str) -> tuple[str, Path]:
+    """(diff, top of the work tree its paths are relative to). `root` may be a subdirectory: then
+    only that directory is scanned."""
+    if base.startswith("-"):
+        raise ValueError(f"invalid ref: {base!r}")
+    top = Path(_git(root, "rev-parse", "--show-toplevel").removesuffix("\n"))
+    # merge-base of `base` and HEAD, compared with the work tree: what this branch changes.
+    return _git(root, *_DIFF, "-M", "--merge-base", base, "--", "."), top
 
 
 def _render_text(report: AuditReport) -> str:
@@ -37,9 +52,17 @@ def _render_text(report: AuditReport) -> str:
         f"{f.location.path}:{f.location.start_line}  {f.rule_id.value} {f.severity.value:<8} {f.message}"
         for f in report.findings
     ]
-    lines += [f"{p.path}: not analysed ({p.message})" for p in report.parse_issues]
+    for s in report.suppressed:
+        f = s.finding
+        lines.append(f"{f.location.path}:{f.location.start_line}  {f.rule_id.value} suppressed: {s.reason}")
+    for p in report.parse_issues:
+        how = "partly analysed" if p.path in report.files_scanned else "not analysed"
+        lines.append(f"{p.path}: {how} ({p.message})")
+    counts = f"findings: {len(report.findings)}, "
+    if report.suppressed:
+        counts += f"suppressed: {len(report.suppressed)}, "
     lines.append(
-        f"findings: {len(report.findings)}, files scanned: {len(report.files_scanned)}, "
+        f"{counts}files scanned: {len(report.files_scanned)}, "
         f"gate: {report.gate.upper()} (fail-on: {report.fail_on.value})"
     )
     return "\n".join(lines)
@@ -52,9 +75,12 @@ def _scan(args: argparse.Namespace) -> int:
             raw = sys.stdin.buffer.read() if args.diff == "-" else Path(args.diff).read_bytes()
             diff_text = raw.decode("utf-8", errors="replace")
         else:
-            diff_text = _git_diff(root, args.base)
+            diff_text, root = _git_diff(root, args.base)
         report = scan(diff_text, DirSource(root), fail_on=Severity(args.fail_on))
-    except (DiffParseError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except subprocess.CalledProcessError as exc:
+        print(f"adg: {(exc.stderr or str(exc)).strip()}", file=sys.stderr)
+        return 2
+    except (DiffParseError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"adg: {exc}", file=sys.stderr)
         return 2
     if args.format == "json":
