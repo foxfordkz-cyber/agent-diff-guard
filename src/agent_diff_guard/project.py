@@ -71,6 +71,14 @@ def _requirement_names(lines: Iterable[str]) -> set[str]:
     return names
 
 
+def _toml(text: str) -> dict[str, Any]:
+    """ValueError for anything `tomllib` does not take, valid TOML nested deeper than it can follow included."""
+    try:
+        return tomllib.loads(text)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
+
+
 def _strings(value: Any) -> list[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
@@ -85,15 +93,17 @@ def _table(value: Any, *keys: str) -> dict[str, Any]:
 def _tool_dependencies(table: dict[str, Any]) -> Iterator[str]:
     """Requirement strings under any `*dependencies` key of `[tool.*]`: Poetry (and its groups and
     legacy dev-dependencies), uv, PDM, Hatch environments, Pixi."""
-    for key, value in table.items():
-        if key.endswith("dependencies"):
-            yield from _strings(value)
-            if isinstance(value, dict):
-                for name, spec in value.items():
-                    listed = _strings(spec)
-                    yield from listed or ([name] if name != "python" else [])
-        elif isinstance(value, dict):
-            yield from _tool_dependencies(value)
+    tables = [table]
+    while tables:  # not recursive: a file can nest tables deeper than the interpreter's stack
+        for key, value in tables.pop().items():
+            if key.endswith("dependencies"):
+                yield from _strings(value)
+                if isinstance(value, dict):
+                    for name, spec in value.items():
+                        listed = _strings(spec)
+                        yield from listed or ([name] if name != "python" else [])
+            elif isinstance(value, dict):
+                tables.append(value)
 
 
 @dataclass
@@ -125,8 +135,8 @@ def _clean(path: str) -> str:
 
 def _read_pyproject(out: _Declared, files: Files, directory: str, path: str, text: str) -> None:
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+        data = _toml(text)
+    except ValueError as exc:
         out.broken = f"{path} is not valid TOML"
         out.problems.append((path, f"invalid TOML: {exc}; imports that depend on it were not checked (ADG003)"))
         return
@@ -168,8 +178,8 @@ def _script_dependencies(text: str) -> set[str] | None:
     if block is None:
         return None
     try:
-        data = tomllib.loads("\n".join(line[2:] for line in block[1].splitlines()))
-    except tomllib.TOMLDecodeError:
+        data = _toml("\n".join(line[2:] for line in block[1].splitlines()))
+    except ValueError:
         return None
     return _requirement_names(_strings(data.get("dependencies"))) if "dependencies" in data else None
 
@@ -180,7 +190,9 @@ def _read_setup_py(out: _Declared, text: str, path: str) -> None:
     out.found = True
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+        setups = [c for c in calls if ast.unparse(c.func).rpartition(".")[2] == "setup"]
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         out.computed = f"{path} cannot be parsed"
         return
     literals = [
@@ -191,9 +203,7 @@ def _read_setup_py(out: _Declared, text: str, path: str) -> None:
         if isinstance(e, ast.Constant) and isinstance(e.value, str) and _REQUIREMENT.match(e.value)
     ]
     out.names |= _requirement_names(literals)
-    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
-        if ast.unparse(call.func).rpartition(".")[2] != "setup":
-            continue
+    for call in setups:
         for kw in call.keywords:
             if kw.arg == "install_requires" and _is_literal_list(tree, kw.value):
                 out.listed = True
@@ -237,8 +247,8 @@ def _read_ini(out: _Declared, text: str, path: str) -> None:
 
 def _read_lock(out: _Declared, text: str) -> None:
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+        data = _toml(text)
+    except ValueError:
         return  # only used to soften a finding, so a broken lockfile changes nothing else
     packages = data.get("package", data.get("packages", []))
     out.locked |= {
@@ -300,8 +310,8 @@ _CONDA_ITEM = re.compile(r"^\s*-\s*[\"']?(?:[\w-]+::)?([\w.\[\]-]+)", re.MULTILI
 def _read_pipfile(out: _Declared, text: str, path: str) -> None:
     out.found = True
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+        data = _toml(text)
+    except ValueError as exc:
         out.broken = f"{path} is not valid TOML"
         out.problems.append((path, f"invalid TOML: {exc}; imports that depend on it were not checked (ADG003)"))
         return

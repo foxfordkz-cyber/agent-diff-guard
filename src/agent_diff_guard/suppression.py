@@ -28,7 +28,7 @@ def _comments(text: str) -> dict[int, tuple[str, bool]]:
     """line -> (comment, whether it is alone on the line)."""
     out: dict[int, tuple[str, bool]] = {}
     try:
-        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        for tok in tokenize.generate_tokens(io.StringIO(text, newline=None).readline):  # lines as `ast` counts them
             if tok.type == tokenize.COMMENT:
                 out[tok.start[0]] = (tok.string, not tok.line[: tok.start[1]].strip())
     except (tokenize.TokenError, SyntaxError):

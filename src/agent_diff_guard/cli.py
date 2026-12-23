@@ -1,6 +1,7 @@
 """`adg scan`, `adg eval` and `adg mcp`.
 
-Exit codes: 0 gate passed or warned, 1 a finding at or above --fail-on, 2 usage or diff error.
+Exit codes: 0 gate passed or warned, 1 a finding at or above --fail-on or a changed Python file that
+could not be analysed, 2 usage or diff error.
 """
 
 from __future__ import annotations
@@ -14,10 +15,10 @@ from pathlib import Path
 
 from agent_diff_guard import __version__
 from agent_diff_guard.diff_parser import DiffParseError, parse_unified_diff
-from agent_diff_guard.engine import DirSource, scan
+from agent_diff_guard.engine import DirSource, scan, visible
 from agent_diff_guard.evaluate import render_table, run
 from agent_diff_guard.gitdiff import merge_base_diff
-from agent_diff_guard.models import AuditReport, Severity
+from agent_diff_guard.models import AuditReport, Severity, not_analysed
 from agent_diff_guard.sarif import to_sarif
 
 
@@ -45,11 +46,13 @@ def _render_text(report: AuditReport) -> str:
     counts = f"findings: {len(report.findings)}, "
     if report.suppressed:
         counts += f"suppressed: {len(report.suppressed)}, "
+    unseen = len(not_analysed(report.parse_issues, report.files_scanned))
     lines.append(
         f"{counts}files scanned: {len(report.files_scanned)}, "
-        f"gate: {report.gate.upper()} (fail-on: {report.fail_on.value})"
+        f"gate: {report.gate.upper()} (fail-on: {report.fail_on.value}"
+        + (f"; {unseen} changed Python file(s) not analysed)" if unseen else ")")
     )
-    return "\n".join(lines)
+    return "\n".join(map(visible, lines))
 
 
 def _scan(args: argparse.Namespace) -> int:
@@ -90,7 +93,7 @@ def _verify(args: argparse.Namespace, report: AuditReport, source: DirSource, di
     from agent_diff_guard.verify import Budget, default_token_budget, prices_from_env, verifier_from_env, verify_report
 
     verifier = verifier_from_env()
-    added = sum(len(fd.added_lines) for fd in parse_unified_diff(diff_text))
+    added = sum(len(fd.added_lines) for fd in parse_unified_diff(diff_text) if fd.path.endswith(".py"))
     budget = Budget(
         max_tokens=args.llm_max_tokens if args.llm_max_tokens is not None else default_token_budget(added),
         max_calls=args.llm_max_calls,

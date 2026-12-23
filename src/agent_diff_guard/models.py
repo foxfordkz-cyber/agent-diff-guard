@@ -131,8 +131,16 @@ class ToolInfo(BaseModel):
 Gate = Literal["pass", "warn", "fail"]
 
 
-def expected_gate(findings: list[Finding], parse_issues: list[ParseIssue], fail_on: Severity) -> Gate:
-    if any(f.severity.rank >= fail_on.rank for f in findings):
+def not_analysed(parse_issues: list[ParseIssue], files_scanned: list[str]) -> list[str]:
+    """Changed Python files the rules never saw. (An issue with a manifest does not name a .py file.)"""
+    return sorted({p.path for p in parse_issues if p.path.endswith(".py")} - set(files_scanned))
+
+
+def expected_gate(
+    findings: list[Finding], parse_issues: list[ParseIssue], files_scanned: list[str], fail_on: Severity
+) -> Gate:
+    """``fail`` also for a file that was not analysed: otherwise a change could pass by being unreadable."""
+    if any(f.severity.rank >= fail_on.rank for f in findings) or not_analysed(parse_issues, files_scanned):
         return "fail"
     return "warn" if findings or parse_issues else "pass"
 
@@ -187,7 +195,7 @@ class AuditReport(BaseModel):
     @model_validator(mode="after")
     def _gate_consistent(self) -> AuditReport:
         """A report cannot claim ``pass`` while it holds a blocking finding."""
-        expected = expected_gate(self.findings, self.parse_issues, self.fail_on)
+        expected = expected_gate(self.findings, self.parse_issues, self.files_scanned, self.fail_on)
         if self.gate != expected:
             raise ValueError(f"gate={self.gate!r} inconsistent with findings (expected {expected!r})")
         return self

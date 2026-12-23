@@ -366,7 +366,7 @@ def verify_report(
     return report.model_copy(
         update={
             "findings": findings,
-            "gate": expected_gate(findings, report.parse_issues, report.fail_on),
+            "gate": expected_gate(findings, report.parse_issues, report.files_scanned, report.fail_on),
             "verification": verification,
         }
     )

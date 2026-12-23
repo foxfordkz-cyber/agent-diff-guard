@@ -8,7 +8,7 @@ import contextlib
 import os
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -84,10 +84,21 @@ class DirSource:
         names, packages = set(), set()
         for entry in _scandir(base):
             if entry.is_file():
-                names.add(entry.name)
-            elif _holds_python(entry, PACKAGE_DEPTH):
+                if not entry.is_symlink() or self._contains(entry.path):
+                    names.add(entry.name)
+            elif self._holds_python(entry, PACKAGE_DEPTH):
                 packages.add(entry.name)
         return frozenset(names), frozenset(packages)
+
+    def _contains(self, path: str) -> bool:
+        """Whether `path` may be read or listed. The MCP server narrows it to the repository."""
+        return True
+
+    def _holds_python(self, entry: os.DirEntry[str], depth: int) -> bool:
+        if depth == 0 or entry.name.startswith(".") or entry.name in SKIPPED_DIRS or not entry.is_dir():
+            return False
+        children = _scandir(entry) if self._contains(entry.path) else []
+        return any(c.name.endswith(".py") for c in children) or any(self._holds_python(c, depth - 1) for c in children)
 
 
 def _scandir(directory: Path | os.DirEntry[str]) -> list[os.DirEntry[str]]:
@@ -98,16 +109,11 @@ def _scandir(directory: Path | os.DirEntry[str]) -> list[os.DirEntry[str]]:
         return []
 
 
-def _holds_python(entry: os.DirEntry[str], depth: int) -> bool:
-    if depth == 0 or entry.name.startswith(".") or entry.name in SKIPPED_DIRS or not entry.is_dir():
-        return False
-    children = _scandir(entry)
-    return any(c.name.endswith(".py") for c in children) or any(_holds_python(c, depth - 1) for c in children)
-
-
 RECOVERED_PENALTY = 0.15
 MAX_MESSAGE = 1000  # Finding.message
 NEWLINE = re.compile(r"\r\n|\r|\n")  # what ast counts as a line; str.splitlines() also splits on \f, \x85, ...
+LONE_CR = re.compile(r"\r(?!\n)")
+PYTHON_PATH = re.compile(r"[\w./-]+\.py")
 # A made-up package or a leaked key is as bad in a test as anywhere else.
 SAME_IN_TESTS = {RuleId.UNRESOLVABLE_IMPORT, RuleId.HARDCODED_SECRET}
 
@@ -131,20 +137,47 @@ def _ranges(lines: frozenset[int]) -> str:
     return ("line " if len(lines) == 1 else "lines ") + ", ".join(out)
 
 
+def visible(text: str) -> str:
+    """`text` with every character that does not print written as an escape: a newline, a terminal
+    control sequence or a direction override in scanned text must not change how the output reads."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
+
+
+def _ast_lines(text: str, git_lines: frozenset[int]) -> frozenset[int]:
+    """git ends a line at `\\n`, `ast` also at a lone `\\r`: one added line can be several for the rules."""
+    if not LONE_CR.search(text):  # nearly every file
+        return git_lines
+    out: set[int] = set()
+    first = 1
+    for number, line in enumerate(text.split("\n"), start=1):
+        count = len(NEWLINE.split(line.removesuffix("\r")))
+        if number in git_lines:
+            out.update(range(first, first + count))
+        first += count
+    return frozenset(out)
+
+
 def _column(line: str, byte_offset: int) -> int:
     """ast columns are UTF-8 byte offsets; SARIF and our model use 1-based code points."""
     return len(line.encode()[:byte_offset].decode(errors="ignore")) + 1
 
 
-def _blank_secrets(hits: list[Hit], lines: list[str]) -> list[str]:
-    """`lines` with every secret literal replaced, wherever it is in the file: another rule's finding
-    can quote the same line. Works on source positions, because the text of a literal with escapes
+def blank_literals(literals: Iterable[ast.Constant], lines: list[str]) -> list[str]:
+    """`lines` with every one of these str or bytes literals replaced, on however many lines and in however
+    many pieces it is written. Works on source positions, because the text of a literal with escapes
     (`"-----BEGIN KEY-----\\nMII..."`) differs from its value. The tree is blanked too, so messages
     that quote code cannot show the value either."""
     out = list(lines)
-    literals = [h.secret for h in hits if h.secret is not None]
-    for lit in sorted(literals, key=lambda n: (n.lineno, n.col_offset), reverse=True):  # keeps earlier offsets valid
-        label = f"<REDACTED len={len(str(lit.value))}>"
+    outer: list[ast.Constant] = []
+    end = (0, 0)
+    for lit in sorted(literals, key=lambda n: (n.lineno, n.col_offset, -(n.end_lineno or 0), -(n.end_col_offset or 0))):
+        if (lit.lineno, lit.col_offset) < end:  # before Python 3.12 each part of an f-string has the span of all of it
+            lit.value = "<REDACTED>"
+        else:
+            outer.append(lit)
+            end = (lit.end_lineno or lit.lineno, lit.end_col_offset or 0)
+    for lit in reversed(outer):  # keeps earlier offsets valid
+        label = f"<REDACTED len={len(lit.value) if isinstance(lit.value, str | bytes) else 0}>"
         first, last = lit.lineno - 1, (lit.end_lineno or lit.lineno) - 1
         head = out[first].encode()[: lit.col_offset].decode(errors="ignore")
         tail = out[last].encode()[lit.end_col_offset or 0 :].decode(errors="ignore")
@@ -209,15 +242,16 @@ def _check_file(fd: FileDiff, text: str, projects: Projects) -> _FileResult:
         )
     base = None
     if (pre := fd.pre_image(text)) is not None:
-        with contextlib.suppress(SyntaxError, ValueError):
+        with contextlib.suppress(SyntaxError, ValueError, RecursionError, MemoryError):
             base = ast.parse(pre)
     module = Module.build(fd.path, tree, projects.for_file(fd.path), base)
     out.ignores = ignores(text)
     lines = shown = NEWLINE.split(text)
-    added = fd.added_lines
+    added = _ast_lines(text, fd.added_lines)
     for detector in DETECTORS:
         hits = list(detector(module))
-        shown = _blank_secrets(hits, shown)
+        # wherever it is in the file: another rule's finding can quote the same line
+        shown = blank_literals([h.secret for h in hits if h.secret is not None], shown)
         for hit in hits:
             start = hit.node.lineno
             end = hit.node.end_lineno or start
@@ -243,11 +277,26 @@ def scan(diff_text: str, source: FileSource, *, fail_on: Severity = Severity.HIG
     issues: list[ParseIssue] = []
     scanned: list[str] = []
     for fd in parse_unified_diff(diff_text):
-        if fd.status == "deleted" or fd.is_binary or not fd.path.endswith(".py") or not fd.added_lines:
+        if fd.status == "deleted" or not fd.path.endswith(".py"):
+            continue
+        if fd.is_binary:
+            issues.append(ParseIssue(path=fd.path, message="the diff shows it as binary: use `git diff --text`"))
+            continue
+        if not fd.added_lines:
+            continue
+        if fd.is_symlink:
+            # Another Python file is checked under its own name. Only a plain path counts, because git can
+            # check a link out as a file that holds its text (core.symlinks=false).
+            if not all(PYTHON_PATH.fullmatch(line) for h in fd.hunks for line in h.added_text):
+                issues.append(ParseIssue(path=fd.path, message="a symbolic link to a file that is not checked"))
             continue
         text = source.read(fd.path)
         if text is None:
             issues.append(ParseIssue(path=fd.path, message="post-image not found"))
+            continue
+        if not fd.matches(text):
+            message = "the file is not the version in the diff, or an attribute makes git read it in another encoding"
+            issues.append(ParseIssue(path=fd.path, message=message))
             continue
         try:
             result = _check_file(fd, text, projects)
@@ -287,5 +336,5 @@ def scan(diff_text: str, source: FileSource, *, fail_on: Severity = Severity.HIG
         suppressed=suppressed,
         parse_issues=issues,
         fail_on=fail_on,
-        gate=expected_gate(findings, issues, fail_on),
+        gate=expected_gate(findings, issues, scanned, fail_on),
     )

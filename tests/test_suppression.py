@@ -50,3 +50,20 @@ def test_suppressed_findings_are_printed(repo: Repo, tmp_path: Path, capsys: pyt
     out = capsys.readouterr().out
     assert "app.py:2  ADG004 suppressed: t is an enum value" in out
     assert "suppressed: 1" in out
+
+
+def test_a_reason_cannot_rewrite_the_terminal(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    repo.write({"app.py": "x = 1\n"})
+    repo.commit()
+    git(repo.root, "branch", "base")
+    repo.write({"app.py": f'{EXEC}  # adg: ignore[ADG004] reason="\x1b[2K\x1b[1Gdéjà \u202e vu"\n'})
+    assert main(["scan", "--base", "base", "--root", str(repo.root)]) == 0
+    out = capsys.readouterr().out
+    assert "app.py:2  ADG004 suppressed: \\x1b[2K\\x1b[1Gdéjà \\u202e vu\n" in out
+    assert "\x1b" not in out and "\u202e" not in out
+
+
+def test_carriage_returns_do_not_move_a_suppression_to_another_line(scan_change: ScanChange) -> None:
+    code = "import pickle\n# a\r# b\npickle.loads(x)\ny = 1  # adg: ignore[ADG010] reason='about y'\n"
+    report = scan_change({"app.py": code})
+    assert hits(report) == [("ADG010", 4)] and report.suppressed == []

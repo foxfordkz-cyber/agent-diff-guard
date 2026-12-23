@@ -27,14 +27,10 @@ GIT_ENV = {
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-c", "core.autocrlf=false", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=GIT_ENV,
-    ).stdout
+    out = subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "-C", str(repo), *args], check=True, capture_output=True, env=GIT_ENV
+    )
+    return out.stdout.decode()  # text=True would turn a lone carriage return into a line end
 
 
 class Repo:

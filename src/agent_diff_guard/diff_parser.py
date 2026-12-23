@@ -31,6 +31,7 @@ class Hunk:
     new_start: int
     new_len: int
     added: tuple[int, ...]  # post-image line numbers of '+' lines
+    added_text: tuple[str, ...]  # and their text
     old_lines: tuple[str, ...]  # pre-image text of the hunk: its context and '-' lines, in order
 
 
@@ -41,10 +42,18 @@ class FileDiff:
     status: Status
     hunks: tuple[Hunk, ...]
     is_binary: bool = False
+    is_symlink: bool = False  # its one line of text is the path it points at
 
     @property
     def added_lines(self) -> frozenset[int]:
         return frozenset(n for h in self.hunks for n in h.added)
+
+    def matches(self, post: str) -> bool:
+        """Whether `post` has the added lines where the diff has them. If not, their numbers mean nothing:
+        `post` is another version, or git decodes the file differently (`working-tree-encoding`)."""
+        lines = [line.rstrip("\r") for line in post.split("\n")]
+        added = (pair for h in self.hunks for pair in zip(h.added, h.added_text, strict=True))
+        return all(n <= len(lines) and lines[n - 1] == text.rstrip("\r") for n, text in added)
 
     def pre_image(self, post: str) -> str | None:
         """The base version, rebuilt from the post-image and the hunks. None for an added file."""
@@ -120,6 +129,7 @@ class _Builder:
     new_path: str | None = None
     status: Status = "modified"
     binary: bool = False
+    symlink: bool = False
     prefixes: tuple[str, str] = ("a/", "b/")
     hunks: list[Hunk] = field(default_factory=list)
 
@@ -132,7 +142,7 @@ class _Builder:
             status = "added"
         elif status == "modified" and self.new_path is None:
             status = "deleted"
-        return FileDiff(path, self.old_path, status, tuple(self.hunks), self.binary)
+        return FileDiff(path, self.old_path, status, tuple(self.hunks), self.binary, self.symlink)
 
 
 def parse_unified_diff(text: str) -> list[FileDiff]:
@@ -163,6 +173,9 @@ def parse_unified_diff(text: str) -> list[FileDiff]:
             pass  # preamble (commit message, `git format-patch` headers)
         elif line.startswith("new file mode"):
             cur.status, cur.old_path = "added", None
+            cur.symlink = line.endswith(" 120000")
+        elif line.startswith("index ") and line.endswith(" 120000"):
+            cur.symlink = True
         elif line.startswith("deleted file mode"):
             cur.status, cur.new_path = "deleted", None
         elif line.startswith(("rename from ", "copy from ")):
@@ -186,6 +199,7 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
     new_len = int(m.group(4)) if m.group(4) is not None else 1
     old_left, new_left, new_no = old_len, new_len, new_start
     added: list[int] = []
+    added_text: list[str] = []
     old_lines: list[str] = []
     i += 1
     while old_left > 0 or new_left > 0:
@@ -201,9 +215,10 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
             old_left -= 1
         elif tag == "+":
             added.append(new_no)
+            added_text.append(body[1:])
             new_left, new_no = new_left - 1, new_no + 1
         elif tag != "\\":  # "\ No newline at end of file" carries no line
-            raise DiffParseError(i + 1, f"unexpected line inside hunk: {body[:40]!r}")
+            raise DiffParseError(i + 1, "unexpected line inside hunk")  # not its text: it can hold a secret
         if old_left < 0 or new_left < 0:
             raise DiffParseError(i + 1, "hunk has more lines than its header declares")
         i += 1
@@ -213,5 +228,5 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
         next_file = lines[i].startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")
         if not next_file:
             raise DiffParseError(i + 1, "hunk has more lines than its header declares")
-    cur.hunks.append(Hunk(old_start, old_len, new_start, new_len, tuple(added), tuple(old_lines)))
+    cur.hunks.append(Hunk(old_start, old_len, new_start, new_len, tuple(added), tuple(added_text), tuple(old_lines)))
     return i

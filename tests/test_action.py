@@ -79,6 +79,26 @@ def test_fail_on_is_passed_through(pr_repo: tuple[Repo, str], tmp_path: Path) ->
     assert run_script(repo.root, tmp_path, ADG_BASE=base, ADG_FAIL_ON="medium")[1]["exit-code"] == "1"
 
 
+DEEP = "[" * 3000 + "]" * 3000
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {".gitattributes": "*.py -diff\n"},
+        {"pyproject.toml": f"[tool.x]\na = {DEEP}\n"},
+        {"app.py": "x = " + " + ".join(["a"] * 50_000) + "\n"},
+    ],
+    ids=["gitattributes", "manifest", "file that cannot be analysed"],
+)
+def test_a_change_cannot_switch_the_gate_off(pr_repo: tuple[Repo, str], tmp_path: Path, extra: dict[str, str]) -> None:
+    repo, base = pr_repo
+    repo.write({"app.py": "import pickle\n\nx = pickle.loads(b'')\n", **extra})
+    repo.commit()
+    code, outputs, log = run_script(repo.root, tmp_path, ADG_BASE=base)
+    assert (code, outputs["exit-code"]) == (0, "1"), log
+
+
 @pytest.mark.parametrize("base", ["", "--output=/tmp/x", "does-not-exist"])
 def test_bad_base_stops_with_exit_2(pr_repo: tuple[Repo, str], tmp_path: Path, base: str) -> None:
     repo, _ = pr_repo

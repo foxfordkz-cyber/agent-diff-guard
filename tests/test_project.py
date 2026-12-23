@@ -223,3 +223,32 @@ def test_a_script_that_lists_its_own_dependencies(repo: Repo) -> None:
     repo.commit()
     broken = head.replace('"pint-pandas",', "pint")
     assert undeclared(_scan(repo, {"job.py": broken + code + "x = 1\n"}, {})) == {}
+
+
+DEEP = "[" * 3000 + "]" * 3000
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "reported"),
+    [
+        ("pyproject.toml", f"[tool.x]\na = {DEEP}\n", True),
+        ("pyproject.toml", "[tool." + ".".join(["x"] * 3000) + "]\na = 1\n", False),  # read without recursion
+        ("pyproject.toml", f"[tool.x]\na = {'1' * 5000}\n", True),  # int() refuses it
+        ("Pipfile", f"a = {DEEP}\n", True),
+        ("uv.lock", f"a = {DEEP}\n", False),  # a lockfile only softens findings
+        ("setup.py", "x = " + " + ".join(["a"] * 50_000) + "\n", False),
+        ("setup.py", "x" + ".y" * 3000 + "()\n", False),
+    ],
+    ids=["array", "tables", "number", "Pipfile", "lock", "setup.py sum", "setup.py attributes"],
+)
+def test_a_manifest_that_cannot_be_read_does_not_hide_python_files(
+    repo: Repo, name: str, text: str, reported: bool
+) -> None:
+    swallow = "try:\n    x()\nexcept:\n    pass\n"
+    report = _scan(repo, {"app.py": swallow, "sub/b.py": swallow}, {name: text})  # not in the diff
+    assert [(f.rule_id.value, f.location.path) for f in report.findings] == [
+        ("ADG001", "app.py"),
+        ("ADG001", "sub/b.py"),
+    ]
+    assert report.files_scanned == ["app.py", "sub/b.py"] and report.gate == "fail"
+    assert [p.path for p in report.parse_issues] == ([name] if reported else [])
