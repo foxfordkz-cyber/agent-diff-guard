@@ -817,7 +817,7 @@ def _is_label(name: str, value: str) -> bool:
     return not re.search(r"(?i)passw|secret", name)
 
 
-def _secret_value(name: str, value: str) -> bool:
+def secret_value(name: str, value: str) -> bool:
     return (
         bool(SECRET_NAME.search(name))
         and not NOT_SECRET_NAME.search(name)
@@ -872,7 +872,7 @@ def hardcoded_secret(m: Module) -> Iterator[Hit]:
     milder = Severity.MEDIUM if in_tests else Severity.CRITICAL
     reported: set[int] = set()
     for name, lit in _named_literals(m):
-        if isinstance(lit.value, str) and _secret_value(name, lit.value) and id(lit) not in reported:
+        if isinstance(lit.value, str) and secret_value(name, lit.value) and id(lit) not in reported:
             if in_tests and _is_words(lit.value):
                 continue
             reported.add(id(lit))

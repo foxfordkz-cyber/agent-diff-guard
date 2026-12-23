@@ -6,30 +6,38 @@ so it no longer gates) or ``uncertain`` (no change). It cannot add a finding, ra
 touch a finding it was not asked about: replies are matched on fingerprint, and anything else in a
 reply is counted and dropped.
 
-Spending is capped before it happens. Each call reserves its exact input tokens (counted by the
-provider) plus the provider's ``max_tokens`` for output, and the call is skipped unless the whole
+Spending is capped before it happens. Each call reserves its input tokens (as the provider counts
+them) plus the provider's ``max_tokens`` for output, and the call is skipped unless the whole
 reservation fits in what is left of the token budget, the cost budget and the call cap. Actual
-usage is then charged (the whole reservation if the call failed); a provider that reports more
-than was reserved stops the run.
+usage is then charged (the whole reservation if the call failed). A provider's count is an
+estimate: a call that uses more than was reserved stops the run, so at most one call overshoots.
+Counting sends the prompt too, so nothing is counted once the budget does not allow a call.
 
 Differences from the spec, on purpose: a verification unit is one finding (the spec merges hunks
-in one function), and ``uncertain`` leaves the finding as it was (fail-closed) instead of the
-spec's confidence-dependent warn. Extra issues a model reports are dropped, not attached as info.
+in one function), findings are ranked by the length of their context instead of counted tokens,
+ADG006 findings are never sent, and ``uncertain`` leaves the finding as it was (fail-closed) instead
+of the spec's confidence-dependent warn. Extra issues a model reports are dropped, not attached as
+info.
 """
 
 from __future__ import annotations
 
+import ast
+import html
+import math
 import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import lru_cache
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agent_diff_guard.detectors import VENDOR, entropy
-from agent_diff_guard.engine import NEWLINE
+from agent_diff_guard import recovery
+from agent_diff_guard.detectors import VENDOR, Module, entropy, hardcoded_secret, secret_value
+from agent_diff_guard.engine import NEWLINE, blank_literals, visible
 from agent_diff_guard.models import (
     AuditReport,
     Finding,
@@ -41,14 +49,16 @@ from agent_diff_guard.models import (
     VerificationRecord,
     expected_gate,
 )
+from agent_diff_guard.project import ProjectContext
 from agent_diff_guard.rules import RULES
 
 C_MIN = 0.30
 C_AUTO = 0.90
 C_ALWAYS_MAX = 0.97
 WEIGHT = {Severity.CRITICAL: 8, Severity.HIGH: 4, Severity.MEDIUM: 2, Severity.LOW: 0, Severity.INFO: 0}
-# Spec section 3, "LLM verify" column.
-NEVER = frozenset({"ADG003"})
+# Spec section 3, "LLM verify" column. A model has no say over a hard-coded key, however low the
+# confidence is (a syntax error elsewhere in the file lowers it).
+NEVER = frozenset({"ADG003", "ADG006"})
 ALWAYS_IF_BUDGET = frozenset({"ADG005", "ADG012"})
 
 CONTEXT_LINES = 15  # each side of the finding
@@ -69,7 +79,8 @@ class VerifierVerdict(StrEnum):
 
 @dataclass(frozen=True)
 class Candidate:
-    """What the provider sees for one finding. `context` is already redacted and wrapped."""
+    """One finding for the provider, already redacted. `context` holds everything that comes from the
+    scanned repository (path, message, code), wrapped as untrusted: a prompt quotes nothing else."""
 
     fingerprint: str
     rule_id: str
@@ -102,7 +113,7 @@ class Verifier(Protocol):
     max_output_tokens: int
 
     def count_input_tokens(self, candidate: Candidate) -> int:
-        """Exact input tokens `verify(candidate)` will send."""
+        """Input tokens `verify(candidate)` will send."""
 
     def verify(self, candidate: Candidate) -> VerifierReply: ...
 
@@ -113,6 +124,10 @@ class Prices:
 
     input_per_mtok: float
     output_per_mtok: float
+
+    def __post_init__(self) -> None:
+        if not all(math.isfinite(p) and p >= 0 for p in (self.input_per_mtok, self.output_per_mtok)):
+            raise ValueError("prices must be finite and not negative")
 
     def cost(self, input_tokens: int, output_tokens: int) -> float:
         return (input_tokens * self.input_per_mtok + output_tokens * self.output_per_mtok) / 1_000_000
@@ -128,6 +143,8 @@ class Budget:
     def __post_init__(self) -> None:
         if self.max_tokens < 0 or self.max_calls < 0:
             raise ValueError("budget limits must not be negative")
+        if self.max_cost_usd is not None and not (math.isfinite(self.max_cost_usd) and self.max_cost_usd >= 0):
+            raise ValueError("the cost budget must be finite and not negative")  # no cost is above nan
         if self.max_cost_usd is not None and self.prices is None:
             raise ValueError("a cost budget needs prices (ADG_LLM_PRICE_INPUT_PER_MTOK / _OUTPUT_PER_MTOK)")
 
@@ -159,19 +176,60 @@ _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|(?:\\n|[^\"'\\])*)", re.S
 )
 _QUOTED = re.compile(r"""(?P<q>'''|\"\"\"|'|")(?P<body>.*?)(?P=q)""", re.S)
+# `API_KEY=...` in a comment or inside a string, where the value is not a literal of its own
+_ASSIGNED = re.compile(r"(?P<head>(?P<name>[A-Za-z_][\w-]*)[\"'`]?\s*[:=]\s*)(?P<value>[^\s\"'`,;]+)")
+_LABEL = re.compile(r"<REDACTED len=\d+>")
+_CLOSING_TAG = re.compile(r"<(?=\s*/\s*untrusted_code)", re.I)
 
 
 def _looks_secret(value: str) -> bool:
     return bool(VENDOR.search(value)) or (len(value) >= 16 and " " not in value and entropy(value) >= 3.5)
 
 
+def _holds_secret(value: str | bytes) -> bool:
+    text = value.decode("latin-1") if isinstance(value, bytes) else value
+    return _looks_secret(text) or any(secret_value(m["name"], m["value"]) for m in _ASSIGNED.finditer(text))
+
+
+def _redact_prose(text: str) -> str:
+    """For text that is not code: a comment, a message, a path."""
+
+    def assigned(m: re.Match[str]) -> str:
+        return f"{m['head']}<REDACTED len={len(m['value'])}>" if secret_value(m["name"], m["value"]) else m[0]
+
+    return VENDOR.sub(lambda m: f"<REDACTED len={len(m[0])}>", _ASSIGNED.sub(assigned, text))
+
+
+@lru_cache(maxsize=32)  # every finding of a file needs the same text
 def redact(text: str, secret_lines: frozenset[int] = frozenset()) -> str:
     """Replace secret-looking string literals with ``<REDACTED len=N>``, keeping the line count.
 
     `text` is a whole file, because a private key can start above the lines that are sent. Every
     literal on a line in `secret_lines` (1-based: lines with an ADG006 finding) is redacted whatever
     it looks like.
+
+    Literals are found in the syntax tree, whose values do not depend on how a literal is written
+    (continued lines, escapes, adjacent pieces). The patterns after that are for what is not in the
+    tree: comments, and the lines of a broken file that could not be parsed, which are not sent at all.
     """
+    tree, recovered = recovery.parse(text)
+    module = Module.build("", tree, ProjectContext(False, frozenset(), frozenset()))
+    reported = {id(h.secret) for h in hardcoded_secret(module)}
+    literals = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Constant)
+        and isinstance(n.value, str | bytes)
+        and (
+            id(n) in reported
+            or _holds_secret(n.value)
+            or not secret_lines.isdisjoint(range(n.lineno, (n.end_lineno or n.lineno) + 1))
+        )
+    ]
+    lines = blank_literals(literals, text.split("\n"))
+    for number in recovered.replaced if recovered else ():
+        lines[number - 1] = "<REDACTED: not parsed>"
+    text = "\n".join(lines)
     text = _PRIVATE_KEY.sub(lambda m: f"<REDACTED len={len(m.group(0))}>" + "\n" * m.group(0).count("\n"), text)
     out: list[str] = []
     for number, line in enumerate(text.split("\n"), start=1):
@@ -179,12 +237,12 @@ def redact(text: str, secret_lines: frozenset[int] = frozenset()) -> str:
 
         def sub(m: re.Match[str], flagged: bool = flagged) -> str:
             body = m.group("body")
-            if flagged or _looks_secret(body):
+            if (flagged and not _LABEL.fullmatch(body)) or _looks_secret(body):
                 return f"{m.group('q')}<REDACTED len={len(body)}>{m.group('q')}"
             return m.group(0)
 
-        line = VENDOR.sub(lambda m: f"<REDACTED len={len(m.group(0))}>", _QUOTED.sub(sub, line))
-        out.append(line)
+        code, mark, comment = _QUOTED.sub(sub, line).partition("#")
+        out.append(VENDOR.sub(lambda m: f"<REDACTED len={len(m[0])}>", code) + mark + _redact_prose(comment))
     return "\n".join(out)
 
 
@@ -193,17 +251,17 @@ def build_candidate(finding: Finding, text: str, secret_lines: frozenset[int]) -
     loc = finding.location
     first = max(1, loc.start_line - CONTEXT_LINES)
     last = min(len(lines), loc.end_line + CONTEXT_LINES, first + MAX_CONTEXT_LINES - 1)
-    body = "\n".join(lines[first - 1 : last])
-    body = body.replace("</untrusted_code>", "<\\/untrusted_code>")  # the wrapper cannot be closed early
-    path = loc.path.replace('"', "")
-    context = f'<untrusted_code path="{path}" lines="{first}-{last}">\n{body}\n</untrusted_code>'
+    message, path = _redact_prose(finding.message), _redact_prose(loc.path)
+    body = "\n".join([f"Analyser message: {visible(message)}", "", *lines[first - 1 : last]])
+    body = _CLOSING_TAG.sub(r"<\\", body)  # the wrapper cannot be closed early
+    context = f'<untrusted_code path="{html.escape(visible(path))}" lines="{first}-{last}">\n{body}\n</untrusted_code>'
 
     return Candidate(
         fingerprint=finding.fingerprint,
         rule_id=finding.rule_id.value,
         rule_title=RULES[finding.rule_id].title,
-        message=finding.message,
-        path=loc.path,
+        message=message,
+        path=path,
         start_line=loc.start_line,
         end_line=loc.end_line,
         context=context,
@@ -308,21 +366,29 @@ def verify_report(
             continue
         candidates.append((f, build_candidate(f, text, frozenset(secret_lines.get(f.location.path, ())))))
 
-    counted: list[tuple[Finding, Candidate, int]] = []
-    for f, cand in candidates:
-        try:
-            counted.append((f, cand, verifier.count_input_tokens(cand)))
-        except Exception as exc:  # any provider failure leaves the finding unverified
-            records[f.fingerprint] = _record(f, "unverified", f"token count failed: {type(exc).__name__}")
-    # Spec 8.3: greedy by risk per token; ties broken by report order for determinism.
-    counted.sort(key=lambda t: -risk(t[0]) / max(t[2], 1))
+    # Spec 8.3: greedy by risk per token; ties broken by report order for determinism. Ranked by length,
+    # because counting tokens sends the prompt, and most findings may never get a call.
+    candidates.sort(key=lambda t: -risk(t[0]) / len(t[1].context))
 
     dropped_total = 0
-    for f, cand, t_in in counted:
+    misfit: tuple[int, StopReason] | None = None  # the shortest context that did not fit, and why
+    for f, cand in candidates:
         if "overrun" in ledger.stopped:
             records[f.fingerprint] = _record(f, "unverified", "stopped: provider used more than reserved")
             continue
-        reason = ledger.refusal(t_in, verifier.max_output_tokens)
+        t_in = 0
+        reason = ledger.refusal(0, verifier.max_output_tokens)
+        if reason is None and misfit is not None and len(cand.context) >= misfit[0]:
+            reason = misfit[1]  # the budget only shrinks: what is as long will not fit either
+        if reason is None:
+            try:
+                t_in = verifier.count_input_tokens(cand)
+            except Exception as exc:  # any provider failure leaves the finding unverified
+                records[f.fingerprint] = _record(f, "unverified", f"token count failed: {type(exc).__name__}")
+                continue
+            reason = ledger.refusal(t_in, verifier.max_output_tokens)
+            if reason is not None:
+                misfit = (len(cand.context), reason)
         if reason is not None:
             ledger.note(reason)
             records[f.fingerprint] = _record(f, "unverified", f"skipped: {reason.replace('_', ' ')}")
@@ -398,10 +464,7 @@ def prices_from_env(environ: Mapping[str, str] | None = None) -> Prices | None:
         return None
     if raw_in is None or raw_out is None:
         raise ValueError(f"set both {PRICE_INPUT_ENV} and {PRICE_OUTPUT_ENV}")
-    prices = Prices(float(raw_in), float(raw_out))
-    if prices.input_per_mtok < 0 or prices.output_per_mtok < 0:
-        raise ValueError("prices must not be negative")
-    return prices
+    return Prices(float(raw_in), float(raw_out))
 
 
 def verifier_from_env(environ: Mapping[str, str] | None = None) -> Verifier:
