@@ -99,13 +99,19 @@ def allowed_roots_from_env(environ: Mapping[str, str] | None = None) -> list[Pat
 
 
 class _ContainedSource(DirSource):
-    """DirSource that refuses to read anything resolving outside the repository root."""
+    """DirSource that refuses to read or list anything resolving outside the repository root."""
+
+    def _contains(self, path: str) -> bool:
+        return (self.root / path).resolve().is_relative_to(self.root)
 
     def read(self, path: str) -> str | None:
-        target = (self.root / path).resolve()
-        if not target.is_relative_to(self.root):
-            return None
-        return super().read(path)
+        return super().read(path) if self._contains(path) else None
+
+    def entries(self, directory: str) -> tuple[frozenset[str], frozenset[str]]:
+        if not self._contains(directory):
+            return frozenset(), frozenset()
+        names, packages = super().entries(directory)
+        return names, frozenset(p for p in packages if self._contains(f"{directory}/{p}" if directory else p))
 
 
 def _check_diff_paths(diff_text: str) -> None:

@@ -107,7 +107,7 @@ def _holds_python(entry: os.DirEntry[str], depth: int) -> bool:
 
 RECOVERED_PENALTY = 0.15
 MAX_MESSAGE = 1000  # Finding.message
-_NEWLINE = re.compile(r"\r\n|\r|\n")  # what ast counts as a line; str.splitlines() also splits on \f, \x85, ...
+NEWLINE = re.compile(r"\r\n|\r|\n")  # what ast counts as a line; str.splitlines() also splits on \f, \x85, ...
 # A made-up package or a leaked key is as bad in a test as anywhere else.
 SAME_IN_TESTS = {RuleId.UNRESOLVABLE_IMPORT, RuleId.HARDCODED_SECRET}
 
@@ -213,7 +213,7 @@ def _check_file(fd: FileDiff, text: str, projects: Projects) -> _FileResult:
             base = ast.parse(pre)
     module = Module.build(fd.path, tree, projects.for_file(fd.path), base)
     out.ignores = ignores(text)
-    lines = shown = _NEWLINE.split(text)
+    lines = shown = NEWLINE.split(text)
     added = fd.added_lines
     for detector in DETECTORS:
         hits = list(detector(module))

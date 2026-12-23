@@ -197,6 +197,41 @@ async def test_symlinked_file_outside_the_repository_is_not_read(
     assert [(p.path, p.message) for p in report.parse_issues] == [("linked.py", "post-image not found")]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize("link", ["src", "hidden_pkg"])
+async def test_symlinked_directory_outside_the_repository_is_not_listed(
+    workspace: tuple[Path, Repo, str], tmp_path: Path, link: str
+) -> None:
+    """Whether an import counts as first-party must not reveal what exists outside the repository."""
+    allowed, repo, _ = workspace
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "hidden_pkg.py").write_text("", encoding="utf-8")
+    (repo.root / link).symlink_to(outside, target_is_directory=True)
+    repo.write({"app.py": "import hidden_pkg\n"})
+    diff = "--- /dev/null\n+++ b/app.py\n@@ -0,0 +1,1 @@\n+import hidden_pkg\n"
+    result = await call(allowed, "scan_diff", {"repo_path": str(repo.root), "diff_text": diff})
+    report = AuditReport.model_validate(result.structured_content)
+    assert [f.rule_id.value for f in report.findings] == ["ADG003"]
+
+
+async def test_the_users_git_config_does_not_hide_findings(workspace: tuple[Path, Repo, str]) -> None:
+    allowed, repo, base = workspace
+    git(repo.root, "config", "diff.noprefix", "true")
+    result = await call(allowed, "scan_diff", {"repo_path": str(repo.root), "base_ref": base})
+    assert [f.rule_id.value for f in AuditReport.model_validate(result.structured_content).findings] == ["ADG010"]
+
+
+async def test_suppressed_findings_are_returned(workspace: tuple[Path, Repo, str]) -> None:
+    """An agent that silences a rule does it in plain sight of the client."""
+    allowed, repo, base = workspace
+    repo.write({"app.py": PICKLE.rstrip("\n") + "  # adg: ignore[ADG010] reason='our own file'\n"})
+    result = await call(allowed, "scan_diff", {"repo_path": str(repo.root), "base_ref": base})
+    report = AuditReport.model_validate(result.structured_content)
+    assert report.findings == [] and report.gate == "pass"
+    assert [(s.finding.rule_id.value, s.reason) for s in report.suppressed] == [("ADG010", "our own file")]
+
+
 async def test_malformed_diff_is_a_tool_error(workspace: tuple[Path, Repo, str]) -> None:
     allowed, repo, _ = workspace
     bad = "--- a/x.py\n+++ b/x.py\n@@ -1,1 +1,5 @@\n+only one line\n"

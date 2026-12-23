@@ -351,6 +351,45 @@ def test_secrets_are_redacted_and_the_wrapper_cannot_be_closed(
     assert any(f'"<REDACTED len={len(SECRET)}>"' in c.context for c in mock.seen)
 
 
+PEM_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
+PEM = "\n".join(["-----BEGIN PRIVATE " + "KEY-----", PEM_BODY, PEM_BODY[::-1], "-----END PRIVATE KEY-----"])
+QUERY = "\ndef f(db, name):\n    return db.execute(f\"SELECT * FROM users WHERE name = '{name}'\")\n"
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [repr(PEM), f'"""{PEM}"""', f'"""\n{PEM.replace("MIIE", "Proc-Type: 4,ENCRYPTED" + chr(10) + "MIIE")}\n"""'],
+    ids=["one line with escapes", "several lines", "encrypted"],
+)
+def test_a_private_key_the_diff_did_not_touch_is_not_sent(repo: Repo, literal: str) -> None:
+    """It has no finding, because findings are only about added lines, but it is near one."""
+    before = f"PEM = {literal}\n"
+    repo.write({"app.py": before})
+    repo.commit()
+    repo.write({"app.py": before + QUERY})
+    report = scan(repo.diff(), MemorySource(repo.files()))
+    assert [f.rule_id for f in report.findings] == [RuleId.SQL_INJECTION]
+    mock = MockLLMVerifier()
+    verify_report(report, dict(repo.files()), mock, Budget(max_tokens=100_000))
+    [cand] = mock.seen
+    assert PEM_BODY not in cand.context and PEM_BODY[::-1] not in cand.context
+    assert "return db.execute(" in cand.context  # the lines still match the finding
+
+
+def test_a_suppressed_finding_is_not_sent_and_its_secret_stays_redacted(repo: Repo) -> None:
+    ignored = f'KEY = "{SECRET}"; note = "beta"  # adg: ignore[ADG006] reason="revoked"\n'
+    query = QUERY.rstrip("\n") + '  # adg: ignore[ADG004] reason="internal"\n'
+    repo.write({"app.py": ignored + QUERY + query.replace("def f", "def g")})
+    report = scan(repo.diff(), MemorySource(repo.files()))
+    assert [s.finding.rule_id.value for s in report.suppressed] == ["ADG006", "ADG004"]
+    mock = MockLLMVerifier()
+    out = verify_report(report, dict(repo.files()), mock, Budget(max_tokens=100_000))
+    [cand] = mock.seen
+    assert cand.fingerprint == report.findings[0].fingerprint
+    assert SECRET not in cand.context and '"beta"' not in cand.context  # every literal on that line
+    assert out.suppressed == report.suppressed
+
+
 def test_redact_keeps_ordinary_strings() -> None:
     fake_aws_key = "AKIA" + "ABCDEFGHIJKLMNOP"  # split for the same reason as SECRET
     text = "\n".join(['q = "SELECT * FROM t"', f'key = "{fake_aws_key}"', 'x = "plain"'])

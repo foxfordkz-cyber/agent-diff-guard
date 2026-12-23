@@ -29,6 +29,7 @@ from typing import Any, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent_diff_guard.detectors import VENDOR, entropy
+from agent_diff_guard.engine import NEWLINE
 from agent_diff_guard.models import (
     AuditReport,
     Finding,
@@ -153,6 +154,10 @@ def risk(finding: Finding) -> float:
 
 # ------------------------------------------------------------------------------------- context
 
+# A whole key block, encrypted ones too, or a header whose end is missing.
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|(?:\\n|[^\"'\\])*)", re.S
+)
 _QUOTED = re.compile(r"""(?P<q>'''|\"\"\"|'|")(?P<body>.*?)(?P=q)""", re.S)
 
 
@@ -160,15 +165,17 @@ def _looks_secret(value: str) -> bool:
     return bool(VENDOR.search(value)) or (len(value) >= 16 and " " not in value and entropy(value) >= 3.5)
 
 
-def redact(text: str, secret_lines: frozenset[int] = frozenset(), first_line: int = 1) -> str:
-    """Replace secret-looking string literals with ``<REDACTED len=N>``.
+def redact(text: str, secret_lines: frozenset[int] = frozenset()) -> str:
+    """Replace secret-looking string literals with ``<REDACTED len=N>``, keeping the line count.
 
-    Every literal on a line in `secret_lines` (lines with an ADG006 finding, 1-based, counted
-    from `first_line`) is redacted whatever it looks like.
+    `text` is a whole file, because a private key can start above the lines that are sent. Every
+    literal on a line in `secret_lines` (1-based: lines with an ADG006 finding) is redacted whatever
+    it looks like.
     """
+    text = _PRIVATE_KEY.sub(lambda m: f"<REDACTED len={len(m.group(0))}>" + "\n" * m.group(0).count("\n"), text)
     out: list[str] = []
-    for offset, line in enumerate(text.split("\n")):
-        flagged = first_line + offset in secret_lines
+    for number, line in enumerate(text.split("\n"), start=1):
+        flagged = number in secret_lines
 
         def sub(m: re.Match[str], flagged: bool = flagged) -> str:
             body = m.group("body")
@@ -182,11 +189,11 @@ def redact(text: str, secret_lines: frozenset[int] = frozenset(), first_line: in
 
 
 def build_candidate(finding: Finding, text: str, secret_lines: frozenset[int]) -> Candidate:
-    lines = text.splitlines()
+    lines = redact("\n".join(NEWLINE.split(text.removeprefix("\ufeff"))), secret_lines).split("\n")
     loc = finding.location
     first = max(1, loc.start_line - CONTEXT_LINES)
     last = min(len(lines), loc.end_line + CONTEXT_LINES, first + MAX_CONTEXT_LINES - 1)
-    body = redact("\n".join(lines[first - 1 : last]), secret_lines, first)
+    body = "\n".join(lines[first - 1 : last])
     body = body.replace("</untrusted_code>", "<\\/untrusted_code>")  # the wrapper cannot be closed early
     path = loc.path.replace('"', "")
     context = f'<untrusted_code path="{path}" lines="{first}-{last}">\n{body}\n</untrusted_code>'
@@ -285,7 +292,7 @@ def verify_report(
     ledger = _Ledger(budget)
     records: dict[str, VerificationRecord] = {}
     secret_lines: dict[str, set[int]] = {}
-    for f in report.findings:
+    for f in [*report.findings, *(s.finding for s in report.suppressed)]:
         if f.rule_id == RuleId.HARDCODED_SECRET:
             secret_lines.setdefault(f.location.path, set()).update(
                 range(f.location.start_line, f.location.end_line + 1)
