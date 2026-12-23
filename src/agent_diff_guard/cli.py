@@ -15,22 +15,9 @@ from agent_diff_guard import __version__
 from agent_diff_guard.diff_parser import DiffParseError
 from agent_diff_guard.engine import DirSource, scan
 from agent_diff_guard.evaluate import render_table, run
+from agent_diff_guard.gitdiff import merge_base_diff
 from agent_diff_guard.models import AuditReport, Severity
 from agent_diff_guard.sarif import to_sarif
-
-
-def _git_diff(root: Path, base: str) -> str:
-    if base.startswith("-"):
-        raise ValueError(f"invalid ref: {base!r}")
-    # merge-base of `base` and HEAD, compared with the work tree: what this branch changes.
-    out = subprocess.run(  # noqa: S603 - fixed argv, no shell; the ref cannot be an option
-        ["git", "-C", str(root), "diff", "--no-color", "--no-ext-diff", "-M", "--merge-base", base, "--"],  # noqa: S607
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    return out.stdout
 
 
 def _render_text(report: AuditReport) -> str:
@@ -53,9 +40,9 @@ def _scan(args: argparse.Namespace) -> int:
             raw = sys.stdin.buffer.read() if args.diff == "-" else Path(args.diff).read_bytes()
             diff_text = raw.decode("utf-8", errors="replace")
         else:
-            diff_text = _git_diff(root, args.base)
+            diff_text = merge_base_diff(root, args.base)
         report = scan(diff_text, DirSource(root), fail_on=Severity(args.fail_on))
-    except (DiffParseError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except (DiffParseError, ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"adg: {exc}", file=sys.stderr)
         return 2
     if args.format == "json":
@@ -73,6 +60,16 @@ def _scan(args: argparse.Namespace) -> int:
 
 def _eval(args: argparse.Namespace) -> int:
     print(render_table(run(Path(args.dataset))))
+    return 0
+
+
+def _mcp(args: argparse.Namespace) -> int:
+    try:
+        from agent_diff_guard.mcp_server import main as serve
+    except ImportError:
+        print('adg: the MCP server needs the extra: pip install "agent-diff-guard[mcp]"', file=sys.stderr)
+        return 2
+    serve([Path(p) for p in args.allow_root] or None)
     return 0
 
 
@@ -94,6 +91,16 @@ def main(argv: list[str] | None = None) -> int:
     e = sub.add_parser("eval", help="score the rules on a labelled dataset")
     e.add_argument("dataset", help="path to evals/dataset.json")
     e.set_defaults(func=_eval)
+
+    m = sub.add_parser("mcp", help="run the MCP server on stdio (needs the [mcp] extra)")
+    m.add_argument(
+        "--allow-root",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="directory scan_diff may read (repeatable; default: $ADG_ALLOWED_ROOTS, else the current directory)",
+    )
+    m.set_defaults(func=_mcp)
 
     args = parser.parse_args(argv)
     code: int = args.func(args)
