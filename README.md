@@ -36,7 +36,7 @@ pip install "git+https://github.com/foxfordkz-cyber/agent-diff-guard"
 # What this branch changes: work tree vs. merge-base(origin/main, HEAD)
 adg scan --base origin/main
 
-# A diff file (or - for stdin); --root is where the post-image files are
+# A diff file (or - for stdin); --root holds the files as they are after the diff
 git diff origin/main...HEAD > pr.diff
 adg scan --diff pr.diff --format sarif --output adg.sarif
 
@@ -44,8 +44,8 @@ adg scan --diff pr.diff --format sarif --output adg.sarif
 adg scan --base origin/main --fail-on medium --format json
 ```
 
-Exit codes: `0` no finding at or above `--fail-on`, `1` at least one, `2` bad input (unparseable
-diff, unknown ref).
+Exit codes: `0` no finding at or above `--fail-on`, `1` at least one, or a changed Python file that could
+not be analysed, `2` bad input (unparseable diff, unknown ref).
 
 To accept a finding, say why on the reported line, or alone on the line above it:
 
@@ -107,8 +107,8 @@ jobs:
 `@main` is the only ref that exists today; once a release is tagged, pin that tag or its commit
 SHA instead. The action installs the scanner from its own ref into a separate virtualenv, runs
 `adg scan --base <pull request base SHA>`, uploads the SARIF file to code scanning, and then fails
-the step if there is a finding at or above `fail-on`. The upload happens before the gate, so the
-alerts are visible on a failing run.
+the step if there is a finding at or above `fail-on` or a changed Python file that could not be analysed.
+The upload happens before the gate, so the alerts are visible on a failing run.
 
 | Input | Default | |
 |---|---|---|
@@ -154,17 +154,22 @@ Tools, all read-only and local:
 
 `repo_path` must resolve (symlinks included) inside an allowed root: the `--allow-root`
 directories, else `ADG_ALLOWED_ROOTS` (`:`-separated, `;` on Windows), else the directory the
-server started in. `base_ref` must match `^[\w./@^~][\w./@^~-]{0,199}$` and contain no `..`;
-git runs with a fixed argument list, never a shell. Paths inside a supplied diff must be relative,
-and every file read or directory listed must resolve inside `repo_path`.
+server started in. A path that is missing, is not a directory or lies outside the roots gets the same
+error, so the answer does not tell which. `base_ref` must match `^[\w./@^~][\w./@^~-]{0,199}$` and
+contain no `..`; git runs without a shell. Paths inside a supplied diff must be relative, and every file
+read or directory listed must resolve inside `repo_path`.
+
+A repository's git config can name programs that `git diff` starts. The server turns off fsmonitor, hooks,
+external diffs and text conversion, and clean filters (Git LFS too: a filtered `.py` file is compared as it
+is on disk), and does not fetch objects a partial clone lacks: that scan is an error.
 Arguments a tool does not declare are rejected, not ignored.
 
 ### LLM verifier
 
 Optional. `adg scan --llm` sends the findings the rules are unsure about to a model, one finding per
 call, with the surrounding lines: medium severity or above, and confidence from 0.30 to below 0.90, or
-below 0.97 for ADG005 and ADG012. ADG003 and suppressed findings are never sent. The model can only
-answer for that finding:
+below 0.97 for ADG005 and ADG012. It is never asked about ADG003, ADG006 or suppressed findings. The model
+can only answer for that finding:
 
 - `confirmed` or `uncertain`: the finding stays as it was.
 - `rejected`: the finding stays in the report at severity `info`, so it no longer fails the gate.
@@ -181,28 +186,37 @@ export ADG_LLM_PRICE_OUTPUT_PER_MTOK=...
 adg scan --base origin/main --llm --llm-max-cost-usd 0.05
 ```
 
-The budget is a hard stop. Before each call the verifier reserves the exact input tokens (from the
-provider's token-counting endpoint) plus the call's `max_tokens`, and makes the call only if the
-whole reservation fits in what is left of `--llm-max-tokens` (default 6,000 + 25 per added line,
-at most 80,000), `--llm-max-cost-usd` and `--llm-max-calls` (default 8). A failed call is charged
-its full reservation. Findings that did not fit stay as the rules reported them and are listed as
-`unverified`. Prices are never built in: a cost cap without the two price variables is an error.
+The budget is checked before each call. The verifier reserves the call's input tokens (the provider's own
+count, which it calls an estimate) plus its `max_tokens`, and makes the call only if the whole reservation
+fits in what is left of `--llm-max-tokens` (default 6,000 + 25 per added Python line, at most 80,000),
+`--llm-max-cost-usd` and `--llm-max-calls` (default 8). If a call still uses more than it reserved, the run
+stops there, so at most one call goes over. A failed call is charged its full reservation. Findings that did
+not fit stay as the rules reported them and are listed as `unverified`. Prices are never built in: a cost cap
+without the two price variables is an error. Counting tokens sends the same prompt to the provider; it is not
+done once the budget has no room for a call.
 
 The Anthropic adapter uses `claude-opus-5-5` by default (`ADG_LLM_MODEL` to change it,
 `ADG_LLM_MAX_OUTPUT_TOKENS` for the per-call cap, default 2,048, which includes thinking tokens).
 Credentials come from the Anthropic SDK (`ANTHROPIC_API_KEY`, or a profile from `ant auth login`).
-Before anything is sent, private keys, string literals that look like secrets and every literal on a
-line with an ADG006 finding (suppressed or not) are replaced with `<REDACTED len=N>`, and the code is
-wrapped in `<untrusted_code>` with an instruction to ignore what it says. No real API call has been made
-yet: the adapter is tested against a fake client.
+Before anything is sent, these are replaced with `<REDACTED len=N>`: private keys, string and bytes literals
+that look like secrets however they are written (continued lines, escapes, adjacent pieces), every literal on a
+line with an ADG006 finding (suppressed or not), and in comments, docstrings, the path and the message, keys of a
+known shape and values that ADG006 would report after a name such as `API_KEY=`. Lines that could not be parsed are
+left out. A password that does not look like one (short, or an ordinary word) is sent. The code, its path and the
+rule's message are wrapped in `<untrusted_code>` with an instruction to ignore what they say. No real API call
+has been made yet: the adapter is tested against a fake client.
 
 ## How it works
 
 - **Diff-scoped.** A finding is reported only when the code it points at overlaps a `+` line.
 - **Input.** `git diff` with renames, deletions, binary files, mode-only changes, quoted and non-ASCII
-  paths, plain `diff -u`, CRLF and Windows `\` separators. `--base` does not depend on the user's git
-  config (`diff.noprefix`, `diff.mnemonicPrefix`, …), and `--root` can be a subdirectory. A hunk whose
-  line count does not match its header is an error (exit 2), never a guess.
+  paths, plain `diff -u`, CRLF and Windows `\` separators. `--base` gives the same diff whatever the user's
+  git config (`diff.noprefix`, `diff.mnemonicPrefix`, …) or `.gitattributes` say about diffs (`-diff`,
+  `binary`), and `--root` can be a subdirectory. A hunk whose line count does not match its header is an error
+  (exit 2), never a guess.
+- **Fails closed.** A changed Python file that cannot be checked fails the gate, whatever `--fail-on` is: it is
+  not under `--root`, is not the version in the diff, shows as binary in a supplied diff, or nests too deeply
+  for CPython. The text output says so on the file's line and in the last line.
 - **Taint (ADG005, ADG012).** [`taint.py`](src/agent_diff_guard/taint.py) follows request-handler
   parameters and the request object inside one function, through assignments, f-strings, `+`,
   `.format()`, `join`, containers, attributes and any call that gets a tainted argument.
@@ -211,8 +225,9 @@ yet: the adapter is tested against a fake client.
 - **Syntax errors** do not blind the whole file. The lines `ast` rejects are replaced with neutral code
   that keeps the line numbers, and the rest is parsed again; tree-sitter-python is used only to find
   where the broken statement ends. The file gets a `parse_issues` entry naming the skipped lines,
-  findings in it lose 0.15 confidence, and a finding that includes a skipped line is dropped. A file or
-  manifest that still cannot be parsed is a `parse_issues` entry, and the other files are checked.
+  findings in it lose 0.15 confidence, and a finding that includes a skipped line is dropped. A manifest that
+  cannot be read is a `parse_issues` entry (a `setup.py` counts as computed dependencies instead); it does not
+  fail the gate by itself, and all Python files are still checked.
 - **Output.** Text, JSON (`AuditReport`, a Pydantic v2 model; schema in
   [`schemas/audit_report.schema.json`](schemas/audit_report.schema.json)) or SARIF 2.1.0 for GitHub
   code scanning, with CWE tags, `security-severity`, 1-based code-point columns and a fingerprint that
@@ -305,6 +320,12 @@ agent, and nobody has checked them.
 - **Look packages up.** ADG003 compares imports with the manifests and a built-in list of well-known
   names, never with PyPI, so it cannot prove that a package does not exist.
 - **Find more with the LLM.** The verifier can only confirm or downgrade what the rules reported.
+- **Tell test code by more than its name.** `billing/ab_test.py` counts as a test, so its findings are one level
+  milder.
+- **Follow a source-encoding comment.** Files are read as UTF-8. Code hidden behind
+  `# coding: unicode_escape` is not seen.
+- **Hide every secret in a report.** What ADG006 reports is redacted. A key in a comment, a bytes literal, a file
+  name or a suppression reason is not reported by ADG006, and the JSON or SARIF can quote it.
 - **Everything in the spec.** Not built: ADG008's LLM SDK client timeouts and `max_retries` check,
   ADG005's `ipaddress` sanitizer and configurable validators, ADG012's tool and MCP `description=`
   sinks and configurable sources, and the `[tool.agent-diff-guard]` configuration table.

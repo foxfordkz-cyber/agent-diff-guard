@@ -141,7 +141,7 @@ Conventions for every rule:
 | ADG003 | unresolvable-import | high (critical if not on index) | CWE-829, CWE-1357 | manifest | never |
 | ADG004 | sql-injection-string-built-query | critical | CWE-89 | taint | uncertain-only |
 | ADG005 | ssrf-unvalidated-url | high | CWE-918 | taint | always-if-budget |
-| ADG006 | hardcoded-secret | critical | CWE-798, CWE-312 | ast + regex | uncertain-only |
+| ADG006 | hardcoded-secret | critical | CWE-798, CWE-312 | ast + regex | never |
 | ADG007 | orm-query-in-loop | medium | CWE-1073 | ast | uncertain-only |
 | ADG008 | unbounded-external-call | high | CWE-400, CWE-835 | ast + diff | uncertain-only |
 | ADG009 | mutable-default-or-shared-state | medium | CWE-1188, CWE-362 | ast | uncertain-only |

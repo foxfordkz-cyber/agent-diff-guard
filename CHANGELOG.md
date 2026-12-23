@@ -21,8 +21,8 @@ the report format or a rule's behaviour.
   repositories under the roots given with `--allow-root`. Install with the `[mcp]` extra.
   ([#5](https://github.com/foxfordkz-cyber/agent-diff-guard/pull/5))
 - `adg scan --llm`: an optional verifier that asks a model to confirm or downgrade uncertain
-  findings, within a hard per-run budget of calls, tokens and, when prices are set, dollars. It
-  cannot add findings. Install with the `[llm]` extra.
+  findings, within a per-run budget of calls, tokens and, when prices are set, dollars, checked before
+  each call. It cannot add findings and is never asked about ADG003 or ADG006. Install with the `[llm]` extra.
   ([#6](https://github.com/foxfordkz-cyber/agent-diff-guard/pull/6))
 - A page per rule, `docs/rules/ADG001.md` to `ADG012.md`, with an example, bad and good code and
   known misses. Each SARIF rule's `helpUri` links to its page.
@@ -49,6 +49,8 @@ the report format or a rule's behaviour.
   harmless. Findings in test code are one severity level milder.
 - `adg scan --base` rejects a ref that starts with `-`, contains characters other than letters,
   digits and `_ . / @ ^ ~ -`, is longer than 200 characters, or contains `..`. ([#5](https://github.com/foxfordkz-cyber/agent-diff-guard/pull/5))
+- A changed Python file that cannot be analysed fails the gate (exit 1), whatever `--fail-on` is: a wrong
+  `--root`, a file that is not the version in the diff, a binary diff, or an expression CPython refuses.
 - The JSON report has a `verification` key, `null` unless `--llm` was used.
   ([#6](https://github.com/foxfordkz-cyber/agent-diff-guard/pull/6))
 
@@ -56,12 +58,19 @@ the report format or a rule's behaviour.
 
 - `adg scan --base` no longer skips files, with exit code 0, when the user's git config sets
   `diff.noprefix` or `diff.mnemonicPrefix`, or when `--root` is a subdirectory.
-- A byte order mark, a broken `pyproject.toml` or one deeply nested expression no longer loses the file
-  or the run.
+- `adg scan --base` no longer skips a `.py` file that `.gitattributes` or the user's attributes file marks as
+  binary, that holds a null byte, or that was renamed from another extension.
+- A lone carriage return no longer shifts line numbers, which hid findings on added lines.
+- A byte order mark, a broken or deeply nested manifest or one deeply nested expression no longer loses the
+  other files or the run.
 - A secret with escapes, or quoted by another rule on the same line, no longer appears in reports.
+- Terminal control characters in scanned text are shown as escapes, and an error about a malformed diff no
+  longer quotes the line.
 - Private keys are redacted from what `--llm` sends even when they span several lines, start above the
-  lines that are sent, or have no finding because the diff did not touch them.
-- The MCP server does not list directories that a symlink places outside `repo_path`.
+  lines that are sent, or have no finding because the diff did not touch them. So are other secrets, in
+  whatever form the literal is written, and those in comments, docstrings and file names.
+- The MCP server does not list directories that a symlink places outside `repo_path`, at any depth, and runs
+  no program that the scanned repository's git config or hooks name.
 
 ## 0.1.0
 
