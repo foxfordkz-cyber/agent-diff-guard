@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -213,6 +214,162 @@ async def test_symlinked_directory_outside_the_repository_is_not_listed(
     result = await call(allowed, "scan_diff", {"repo_path": str(repo.root), "diff_text": diff})
     report = AuditReport.model_validate(result.structured_content)
     assert [f.rule_id.value for f in report.findings] == ["ADG003"]
+
+
+def link_directory(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))  # needs no privilege, unlike a symlink
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+async def test_a_nested_link_does_not_reveal_a_directory_outside(
+    workspace: tuple[Path, Repo, str], tmp_path: Path
+) -> None:
+    allowed, repo, _ = workspace
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.py").write_text("", encoding="utf-8")
+    (repo.root / "pkg").mkdir()
+    link_directory(repo.root / "pkg" / "link", outside)
+    repo.write({"app.py": "import pkg\n"})
+    diff = "--- /dev/null\n+++ b/app.py\n@@ -0,0 +1,1 @@\n+import pkg\n"
+    result = await call(allowed, "scan_diff", {"repo_path": str(repo.root), "diff_text": diff})
+    report = AuditReport.model_validate(result.structured_content)
+    assert [f.rule_id.value for f in report.findings] == ["ADG003"]  # as if `outside` held no Python file
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+async def test_a_link_does_not_reveal_whether_a_file_outside_exists(
+    workspace: tuple[Path, Repo, str], tmp_path: Path
+) -> None:
+    allowed, repo, _ = workspace
+    (tmp_path / "outside.txt").write_text("", encoding="utf-8")
+    (repo.root / "probe.py").symlink_to(tmp_path / "outside.txt")
+    repo.write({"app.py": "import probe\n"})
+    diff = "--- /dev/null\n+++ b/app.py\n@@ -0,0 +1,1 @@\n+import probe\n"
+    result = await call(allowed, "scan_diff", {"repo_path": str(repo.root), "diff_text": diff})
+    report = AuditReport.model_validate(result.structured_content)
+    assert [f.rule_id.value for f in report.findings] == ["ADG003"]
+
+
+async def test_every_refused_path_gets_the_same_answer(workspace: tuple[Path, Repo, str], tmp_path: Path) -> None:
+    """Or the answers would tell which files exist outside the allowed roots."""
+    allowed, _, _ = workspace
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "id_rsa").write_text("", encoding="utf-8")
+    outside = [tmp_path / "outside", tmp_path / "outside" / "id_rsa", tmp_path / "outside" / "missing"]
+    answers = {
+        error_text(await call(allowed, "scan_diff", {"repo_path": str(path), "diff_text": ""}))
+        for path in [*outside, allowed / "missing", "~no-such-user/x", r"\\127.0.0.1\no-such-share\x"]
+    }
+    assert len(answers) == 1 and "outside the allowed roots" in answers.pop()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows signs in to a server to look up a path")
+@pytest.mark.parametrize("share", [r"\\127.0.0.1\no-such-share\x", "//127.0.0.1/no-such-share/x"])
+async def test_a_windows_share_is_refused_before_it_is_looked_up(
+    workspace: tuple[Path, Repo, str], monkeypatch: pytest.MonkeyPatch, share: str
+) -> None:
+    allowed, _, _ = workspace
+    resolve = Path.resolve
+    looked_up: list[str] = []
+
+    def spy(self: Path, strict: bool = False) -> Path:
+        looked_up.append(str(self))
+        return resolve(self, strict)
+
+    monkeypatch.setattr(Path, "resolve", spy)
+    assert "outside the allowed roots" in error_text(
+        await call(allowed, "scan_diff", {"repo_path": share, "diff_text": ""})
+    )
+    assert not any("no-such-share" in path for path in looked_up)
+
+
+def _fsmonitor(repo: Repo, program: str) -> None:
+    git(repo.root, "config", "core.fsmonitor", program)
+
+
+def _hook(repo: Repo, program: str) -> None:
+    hook = repo.root / ".git" / "hooks" / "post-index-change"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_bytes(Path(program).read_bytes())
+    hook.chmod(0o755)
+    os.utime(repo.root / "pyproject.toml", (2_000_000_000, 2_000_000_000))  # git refreshes the index
+
+
+def _clean_filter(repo: Repo, program: str) -> None:
+    git(repo.root, "config", "filter.a b.clean", f"sh '{program}'")
+    git(repo.root, "config", "filter.a b.required", "true")
+    git(repo.root, "config", "filter.p.process", f"sh '{program}'")
+    repo.write({".git/info/attributes": '*.py filter=p\napp.py filter="a b"\n', "other.py": "x = 1\n"})
+
+
+def _partial_clone(repo: Repo, program: str) -> None:
+    blob = git(repo.root, "rev-parse", "HEAD:app.py").strip()
+    lost = repo.root / ".git" / "objects" / blob[:2] / blob[2:]
+    lost.chmod(0o666)
+    lost.unlink()
+    for key, value in {
+        "core.repositoryFormatVersion": "1",
+        "extensions.partialClone": "origin",
+        "remote.origin.url": "ssh://no-such-host.invalid/x",
+        "remote.origin.promisor": "true",
+        "core.sshCommand": f"sh '{program}'",
+    }.items():
+        git(repo.root, "config", key, value)
+
+
+@pytest.mark.parametrize("plant", [_fsmonitor, _hook, _clean_filter, _partial_clone], ids=lambda f: f.__name__[1:])
+async def test_no_program_named_by_the_repository_runs(
+    workspace: tuple[Path, Repo, str], tmp_path: Path, plant: Callable[[Repo, str], None]
+) -> None:
+    allowed, repo, base = workspace
+    trace = tmp_path / "ran"
+    program = tmp_path / "program.sh"
+    program.write_bytes(f"#!/bin/sh\necho ran >> '{trace.as_posix()}'\nexit 1\n".encode())
+    program.chmod(0o755)
+    plant(repo, program.as_posix())
+    trace.unlink(missing_ok=True)
+    result = await call(allowed, "scan_diff", {"repo_path": str(repo.root), "base_ref": base})
+    assert not trace.exists()
+    if plant is _partial_clone:  # the base version is not on this machine, and it is not fetched
+        assert "git diff failed" in error_text(result)
+    else:
+        findings = AuditReport.model_validate(result.structured_content).findings
+        assert [f.rule_id.value for f in findings] == ["ADG010"]
+
+
+async def test_a_filter_that_cannot_be_overridden_stops_the_scan(workspace: tuple[Path, Repo, str]) -> None:
+    allowed, repo, base = workspace
+    git(repo.root, "config", "filter.a=b.clean", "cat")
+    result = await call(allowed, "scan_diff", {"repo_path": str(repo.root), "base_ref": base})
+    assert "filter whose name cannot be overridden" in error_text(result)
+
+
+async def test_git_does_not_share_the_servers_stdin(
+    workspace: tuple[Path, Repo, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allowed, repo, base = workspace
+    run = subprocess.run
+    seen: list[object] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("stdin"))
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    await call(allowed, "scan_diff", {"repo_path": str(repo.root), "base_ref": base})
+    assert seen and set(seen) == {subprocess.DEVNULL}
+
+
+async def test_gitattributes_do_not_hide_findings(workspace: tuple[Path, Repo, str]) -> None:
+    allowed, repo, base = workspace
+    repo.write({".gitattributes": "*.py -diff\n"})
+    result = await call(allowed, "scan_diff", {"repo_path": str(repo.root), "base_ref": base})
+    assert AuditReport.model_validate(result.structured_content).gate == "fail"
 
 
 async def test_the_users_git_config_does_not_hide_findings(workspace: tuple[Path, Repo, str]) -> None:

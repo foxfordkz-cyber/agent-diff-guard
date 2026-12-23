@@ -14,8 +14,9 @@ repository text:
 - ``repo_path`` is resolved (symlinks included) and must be inside an allowed root: the
   ``--allow-root`` options of `adg mcp`, else ``ADG_ALLOWED_ROOTS`` (os.pathsep-separated),
   else the directory the server was started in.
-- ``base_ref`` must match ``gitdiff.REF_PATTERN`` and contain no ``..``; git runs with a fixed
-  argv, never through a shell.
+- ``base_ref`` must match ``gitdiff.REF_PATTERN`` and contain no ``..``; git runs without a shell, and
+  no program that the repository's config or hooks name (fsmonitor, clean filters, hooks, the
+  transport of a partial clone) runs.
 - Paths in a supplied diff must be relative, without ``..``, and every file read must resolve
   inside ``repo_path``.
 - ``diff_text`` is capped at 2,000,000 characters (ARCHITECTURE_SPEC.md section 7) by the
@@ -108,10 +109,7 @@ class _ContainedSource(DirSource):
         return super().read(path) if self._contains(path) else None
 
     def entries(self, directory: str) -> tuple[frozenset[str], frozenset[str]]:
-        if not self._contains(directory):
-            return frozenset(), frozenset()
-        names, packages = super().entries(directory)
-        return names, frozenset(p for p in packages if self._contains(f"{directory}/{p}" if directory else p))
+        return super().entries(directory) if self._contains(directory) else (frozenset(), frozenset())
 
 
 def _check_diff_paths(diff_text: str) -> None:
@@ -164,14 +162,20 @@ def create_server(allowed_roots: Sequence[Path] | None = None) -> MCPServer:
     )
 
     def resolve_repo(repo_path: str) -> Path:
+        # One answer for every refused path, or the difference would tell what exists outside the roots.
+        refused = ToolError(
+            f"repo_path is missing, not a directory or outside the allowed roots ({ALLOWED_ROOTS_ENV} or --allow-root)"
+        )
         try:
-            root = Path(repo_path).expanduser().resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
-            raise ToolError(f"repo_path not found: {repo_path}") from exc
-        if not root.is_dir():
-            raise ToolError(f"repo_path is not a directory: {repo_path}")
-        if not any(root.is_relative_to(a) for a in resolved_roots):
-            raise ToolError(f"repo_path is outside the allowed roots ({ALLOWED_ROOTS_ENV} or --allow-root)")
+            path = Path(repo_path).expanduser()
+            # Looking up a Windows share signs in to its server, so a share must be allowed by name first.
+            if path.drive.startswith("\\\\") and not any(path.is_relative_to(a) for a in resolved_roots):
+                raise refused
+            root = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise refused from None
+        if not root.is_dir() or not any(root.is_relative_to(a) for a in resolved_roots):
+            raise refused
         return root
 
     @server.tool(title="Scan a diff", annotations=LOCAL)
@@ -209,7 +213,10 @@ def create_server(allowed_roots: Sequence[Path] | None = None) -> MCPServer:
             if not (root / ".git").exists():
                 raise ToolError("repo_path is not the root of a git work tree")
             try:
-                diff_text, _ = merge_base_diff(root, base_ref)  # read from the checked root, whatever git calls top
+                # read from the checked root, whatever git calls top
+                diff_text, _ = merge_base_diff(root, base_ref, fetch=False)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
             except subprocess.CalledProcessError as exc:
                 raise ToolError(f"git diff failed for base_ref {base_ref!r}") from exc
             except subprocess.TimeoutExpired as exc:
