@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "tool": {
+    "name": "agent-diff-guard",
+    "version": "0.1.0"
+  },
+  "files_scanned": [
+    "status/poller.py"
+  ],
+  "findings": [
+    {
+      "rule_id": "ADG002",
+      "rule_name": "blocking-io-in-async",
+      "severity": "high",
+      "confidence": 0.95,
+      "message": "`subprocess.run` blocks the event loop inside `async def current_revision`: use an async client or `await asyncio.to_thread(...)`.",
+      "location": {
+        "path": "status/poller.py",
+        "start_line": 16,
+        "end_line": 23,
+        "start_column": 14,
+        "end_column": 6,
+        "snippet": "result = subprocess.run("
+      },
+      "fingerprint": "bb2211cc854c11fea9b339aa83bc78a2"
+    },
+    {
+      "rule_id": "ADG002",
+      "rule_name": "blocking-io-in-async",
+      "severity": "high",
+      "confidence": 0.95,
+      "message": "`time.sleep` blocks the event loop inside `async def wait_for_job`: use an async client or `await asyncio.to_thread(...)`.",
+      "location": {
+        "path": "status/poller.py",
+        "start_line": 32,
+        "end_line": 32,
+        "start_column": 9,
+        "end_column": 31,
+        "snippet": "time.sleep(2**attempt)"
+      },
+      "fingerprint": "15441d805be35a30390e0524d5ec9954"
+    },
+    {
+      "rule_id": "ADG002",
+      "rule_name": "blocking-io-in-async",
+      "severity": "medium",
+      "confidence": 0.95,
+      "message": "`open` blocks the event loop inside `async def read_state`: use an async client or `await asyncio.to_thread(...)`.",
+      "location": {
+        "path": "status/poller.py",
+        "start_line": 11,
+        "end_line": 11,
+        "start_column": 10,
+        "end_column": 51,
+        "snippet": "with open(job_dir / \"state\", encoding=\"utf-8\") as handle:"
+      },
+      "fingerprint": "ee914fe70cd1956f82b5b3e8eedc8a7d"
+    }
+  ],
+  "parse_issues": [],
+  "fail_on": "high",
+  "gate": "fail"
+}

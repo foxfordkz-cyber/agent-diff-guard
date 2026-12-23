@@ -1,0 +1,35 @@
+diff --git a/inventory/stock.py b/inventory/stock.py
+index cc5a1af..ac5179a 100644
+--- a/inventory/stock.py
++++ b/inventory/stock.py
+@@ -2,6 +2,8 @@
+ 
+ import csv
+ import logging
++import shutil
++from contextlib import suppress
+ from pathlib import Path
+ 
+ log = logging.getLogger(__name__)
+@@ -12,13 +14,19 @@ def read_rows(path: Path) -> list[dict[str, str]]:
+         return list(csv.DictReader(handle))
+ 
+ 
++def archive(path: Path) -> None:
++    with suppress(Exception):
++        shutil.move(path, path.with_suffix(".done"))
++
++
+ def import_stock(path: Path, stock: dict[str, int]) -> int:
+     imported = 0
+     for row in read_rows(path):
+         try:
+             stock[row["sku"]] = int(row["quantity"])
+-        except (KeyError, ValueError) as exc:
+-            log.warning("skipped row %r: %s", row, exc)
++        except Exception:
+             continue
+         imported += 1
++    archive(path)
++    log.info("imported %d rows from %s", imported, path)
+     return imported

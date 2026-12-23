@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "tool": {
+    "name": "agent-diff-guard",
+    "version": "0.1.0"
+  },
+  "files_scanned": [
+    "inventory/stock.py"
+  ],
+  "findings": [
+    {
+      "rule_id": "ADG001",
+      "rule_name": "silent-exception-swallow",
+      "severity": "medium",
+      "confidence": 0.95,
+      "message": "`suppress(Exception)` swallows every error silently: log it, re-raise, or catch a narrower type.",
+      "location": {
+        "path": "inventory/stock.py",
+        "start_line": 18,
+        "end_line": 18,
+        "start_column": 10,
+        "end_column": 29,
+        "snippet": "with suppress(Exception):"
+      },
+      "fingerprint": "5a667de46fff9679079fec48ed685c9f"
+    },
+    {
+      "rule_id": "ADG001",
+      "rule_name": "silent-exception-swallow",
+      "severity": "medium",
+      "confidence": 0.95,
+      "message": "`except Exception` swallows every error silently: log it, re-raise, or catch a narrower type.",
+      "location": {
+        "path": "inventory/stock.py",
+        "start_line": 27,
+        "end_line": 28,
+        "start_column": 9,
+        "end_column": 21,
+        "snippet": "except Exception:"
+      },
+      "fingerprint": "6f8f9f3bd0b140a193b004ae01deac9c"
+    }
+  ],
+  "parse_issues": [],
+  "fail_on": "high",
+  "gate": "warn"
+}

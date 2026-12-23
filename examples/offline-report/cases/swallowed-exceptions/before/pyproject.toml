@@ -1,0 +1,4 @@
+[project]
+name = "swallowed-exceptions"
+version = "0"
+dependencies = []

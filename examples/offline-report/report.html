@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-3x6zTXg4+FDKCsmdYytUJeamzeY9Ax7xPcszAUnX+NE='; script-src 'sha256-tY9HULVbju20SpcFSN+Gq7/1GkQYJQg1iQFkkqpIj0Y='; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>agent-diff-guard on three small diffs</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #eef1f4;
+  --panel: #ffffff;
+  --ink: #18212b;
+  --quiet: #55616e;
+  --rule: #ccd4dc;
+  --link: #0a558c;
+  --del: #f8ebe6;
+  --del-ink: #8a3a1c;
+  --add: #e4f1f3;
+  --add-ink: #0f5b66;
+  --gap: #f5f7f9;
+  --fail: #a51d2d;
+  --warn: #805200;
+  --pass: #1d6a41;
+  --low: #3d5a99;
+  --sev: var(--low);
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #11161c;
+    --panel: #1a2129;
+    --ink: #dce3ea;
+    --quiet: #9ba8b5;
+    --rule: #35404c;
+    --link: #7fbfee;
+    --del: #35231e;
+    --del-ink: #eba78c;
+    --add: #17323a;
+    --add-ink: #7fcbd8;
+    --gap: #161c23;
+    --fail: #ff8d92;
+    --warn: #ecb552;
+    --pass: #72cb98;
+    --low: #9db7f2;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0 auto;
+  padding: 2.5rem clamp(1rem, 3vw, 2.5rem) 4rem;
+  max-width: 88rem;
+  background: var(--page);
+  color: var(--ink);
+  font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  overflow-wrap: break-word;
+}
+
+h1 { margin: 0; font-size: clamp(1.6rem, 1.2rem + 1.8vw, 2.4rem); line-height: 1.15; letter-spacing: -0.02em; text-wrap: balance; }
+h2 { margin: 0; font-size: 1.35rem; line-height: 1.25; }
+h3, h4 { margin: 0; font-size: 1rem; }
+p { margin: 0; }
+a { color: var(--link); text-underline-offset: 0.15em; }
+code, pre, kbd, .place, .file h3, .num, .sign { font-family: var(--mono); font-size: 0.875em; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+
+.skip { position: absolute; left: -100vw; }
+.skip:focus { left: 1rem; top: 0.5rem; padding: 0.5rem 0.75rem; background: var(--panel); z-index: 3; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.intro, .summary, .legend, footer p { max-width: 46rem; }
+.intro { margin-top: 0.75rem; }
+.intro code, .summary code { white-space: nowrap; }
+.legend, footer { color: var(--quiet); font-size: 0.875rem; }
+.legend { margin-top: 0.75rem; }
+
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 0.55rem 0.75rem; text-align: left; vertical-align: baseline; }
+thead th { color: var(--quiet); font-size: 0.8125rem; font-weight: 500; }
+tbody tr { border-top: 1px solid var(--rule); }
+.overview { margin-top: 1.75rem; max-width: 46rem; }
+.overview th:first-child, .overview td:first-child { padding-left: 0; }
+.overview tbody th { font-weight: 600; }
+
+.gate, .sev { font-weight: 700; white-space: nowrap; }
+.gate { letter-spacing: 0.04em; }
+[data-gate="fail"] .gate, .gate[data-gate="fail"] { color: var(--fail); }
+.gate[data-gate="warn"] { color: var(--warn); }
+.gate[data-gate="pass"] { color: var(--pass); }
+[data-sev="critical"], [data-sev="high"] { --sev: var(--fail); }
+[data-sev="medium"] { --sev: var(--warn); }
+[data-sev="low"], [data-sev="info"] { --sev: var(--low); }
+.sev { color: var(--sev); }
+.rule-id { font-weight: 600; }
+
+main { margin-top: 3rem; }
+
+.filters {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: end;
+  margin-top: 0.75rem;
+  padding: 0.75rem 0;
+  background: var(--page);
+  border-bottom: 1px solid var(--rule);
+}
+.field { display: grid; gap: 0.15rem; min-width: 0; font-size: 0.8125rem; color: var(--quiet); }
+.search { flex: 1 1 12rem; }
+select, input[type="search"], button {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--quiet);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.9375rem;
+}
+::placeholder { color: var(--quiet); opacity: 1; }
+button { width: auto; cursor: pointer; }
+button:hover { border-color: var(--link); color: var(--link); }
+#status { flex: 1 0 100%; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+
+.index { margin-top: 0.5rem; }
+.index td:first-child, .index th:first-child { padding-left: 0; }
+.index .snippet code { white-space: pre-wrap; overflow-wrap: anywhere; }
+#empty { padding: 2rem 0; }
+
+.case { margin-top: 3.5rem; scroll-margin-top: 8rem; }
+.case-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; }
+.summary { margin-top: 0.35rem; }
+.none { margin-top: 0.75rem; color: var(--pass); font-weight: 600; }
+.issues { margin-top: 0.75rem; }
+.issues ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+
+.file { margin-top: 1.25rem; background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; overflow: clip; }
+.file h3 { padding: 0.65rem 0.85rem; border-bottom: 1px solid var(--rule); font-weight: 600; overflow-wrap: anywhere; }
+.sides, .chunk { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.sides { color: var(--quiet); font-size: 0.8125rem; border-bottom: 1px solid var(--rule); }
+.sides span { padding: 0.3rem 0.85rem; }
+.side.after, .sides span + span { border-left: 1px solid var(--rule); }
+.change .side { background: var(--gap); }
+
+.line { display: grid; grid-template-columns: 3.1rem 1.1rem minmax(0, 1fr); align-items: baseline; font-size: 0.875rem; line-height: 1.6; padding-right: 0.5rem; }
+.line code { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; font-size: 0.8125rem; line-height: inherit; }
+.num { color: var(--quiet); text-align: right; padding-right: 0.6rem; font-size: 0.75rem; user-select: none; }
+.sign { user-select: none; white-space: pre; font-size: 0.8125rem; }
+.line.del { background: var(--del); }
+.line.add { background: var(--add); }
+.del .sign, .del .num { color: var(--del-ink); }
+.add .sign, .add .num { color: var(--add-ink); }
+.line[data-sev] { box-shadow: inset 4px 0 0 var(--sev); }
+.line[data-sev] .num { color: var(--sev); font-weight: 700; }
+mark { background: none; color: inherit; }
+mark[data-sev] { text-decoration: underline wavy var(--sev) 1.5px; text-underline-offset: 0.25em; text-decoration-skip-ink: none; }
+
+.finding { margin: 0.5rem 0.75rem 0.75rem 3.1rem; padding: 0.6rem 0.85rem 0.7rem; background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; scroll-margin: 9rem 0 4rem; }
+.finding:focus { outline: 3px solid var(--link); outline-offset: 1px; }
+.finding h4 { font-weight: 500; font-size: 0.9375rem; }
+.message { margin-top: 0.2rem; font-size: 0.9375rem; }
+.message code { overflow-wrap: anywhere; }
+.where { display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin-top: 0.3rem; color: var(--quiet); font-size: 0.8125rem; }
+.place { overflow-wrap: anywhere; }
+
+.raw { margin-top: 0.75rem; }
+.raw summary { cursor: pointer; color: var(--link); width: fit-content; }
+.raw pre { margin: 0.5rem 0 0; padding: 0.85rem; max-height: 28rem; overflow: auto; background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; font-size: 0.8125rem; }
+
+footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+
+dialog { max-width: min(26rem, calc(100vw - 2rem)); padding: 1.25rem 1.5rem 1.5rem; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--ink); }
+dialog::backdrop { background: rgb(0 0 0 / 45%); }
+dialog table { margin-top: 0.75rem; }
+dialog th { width: 4rem; padding-left: 0; }
+kbd { padding: 0.1rem 0.45rem; border: 1px solid var(--quiet); border-radius: 4px; }
+.toggle { display: flex; gap: 0.5rem; align-items: center; margin: 0.75rem 0 1rem; }
+
+@media (max-width: 60rem) {
+  /* One column: removed lines, then added lines, and unchanged code only once. */
+  .chunk { grid-template-columns: minmax(0, 1fr); }
+  .chunk.same .side.before { display: none; }
+  .side.after { border-left: 0; }
+  .sides { display: flex; }
+  .sides span + span { border-left: 0; }
+  .sides span:first-child::before { content: "- "; color: var(--del-ink); font-family: var(--mono); }
+  .sides span:last-child::before { content: "+ "; color: var(--add-ink); font-family: var(--mono); }
+}
+
+@media (max-width: 44rem) {
+  body { padding-top: 1.5rem; }
+  .filters { position: static; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .search, #status { grid-column: 1 / -1; }
+  .case, .finding { scroll-margin-top: 1rem; }
+  th, td { padding: 0.45rem 0.3rem; }
+  .overview { font-size: 0.9375rem; }
+  .index thead { display: none; }
+  .index tr { display: grid; grid-template-columns: 4.75rem minmax(0, 1fr); padding: 0.6rem 0; }
+  .index td { padding: 0; }
+  .index td:nth-child(n + 3) { grid-column: 2; }
+  .line { grid-template-columns: 2.3rem 0.9rem minmax(0, 1fr); }
+  .finding { margin-left: 0.75rem; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
+
+@media print {
+  .filters, .skip, .raw { display: none !important; }
+  .line, .finding { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#findings">Skip to findings</a>
+<header>
+<h1>agent-diff-guard on three small diffs</h1>
+<p class="intro">Every verdict, rule, line number and message below was read from the JSON that <code>adg scan --format json</code> printed for these diffs. The code is synthetic: it was written for this page and belongs to no real project.</p>
+<table class="overview"><caption class="vh">Result for each diff</caption><thead><tr><th scope="col">Diff</th><th scope="col">Gate</th><th scope="col">Findings</th><th scope="col">Files scanned</th></tr></thead><tbody><tr data-case="blocking-async"><th scope="row"><a href="#blocking-async">Blocking calls in async code</a></th><td><span class="gate" data-gate="fail">FAIL</span></td><td><span class="count">3</span> (2 high, 1 medium)</td><td class="scanned">1</td></tr><tr data-case="swallowed-exceptions"><th scope="row"><a href="#swallowed-exceptions">Swallowed exceptions</a></th><td><span class="gate" data-gate="warn">WARN</span></td><td><span class="count">2</span> (2 medium)</td><td class="scanned">1</td></tr><tr data-case="clean-control"><th scope="row"><a href="#clean-control">Clean control</a></th><td><span class="gate" data-gate="pass">PASS</span></td><td><span class="count">0</span></td><td class="scanned">1</td></tr></tbody></table>
+<p class="legend"><b>FAIL</b>: a finding at or above <code class="fail-on">high</code>.
+<b>WARN</b>: only findings below it, or a file that could not be analysed. <b>PASS</b>: neither.</p>
+</header>
+<main>
+<h2 id="findings" tabindex="-1">Findings</h2>
+<form id="filters" class="filters" aria-label="Filter findings" autocomplete="off" hidden><label class="field"><span>Diff</span><select name="case"><option value="">All diffs</option><option value="blocking-async">Blocking calls in async code</option><option value="swallowed-exceptions">Swallowed exceptions</option><option value="clean-control">Clean control</option></select></label><label class="field"><span>Rule</span><select name="rule"><option value="">All rules</option><option value="ADG001">ADG001 silent-exception-swallow</option><option value="ADG002">ADG002 blocking-io-in-async</option></select></label><label class="field"><span>Severity</span><select name="severity"><option value="">All severities</option><option value="high">high</option><option value="medium">medium</option></select></label><label class="field search"><span>Text</span><input type="search" name="q" spellcheck="false" placeholder="message, code or path"></label><button type="button" id="clear">Clear filters</button><button type="button" id="keys-open">Keyboard shortcuts</button><p id="status" role="status"></p></form>
+<table class="index"><thead><tr><th scope="col">Severity</th><th scope="col">Rule</th><th scope="col">Location</th><th scope="col">Code</th></tr></thead><tbody><tr data-finding="blocking-async-bb2211cc854c"><td><span class="sev" data-sev="high">high</span></td><td class="rule"><span class="rule-id">ADG002</span> blocking-io-in-async</td><td><a href="#blocking-async-bb2211cc854c">status/poller.py:16-23</a></td><td class="snippet"><code>result = subprocess.run(</code></td></tr><tr data-finding="blocking-async-15441d805be3"><td><span class="sev" data-sev="high">high</span></td><td class="rule"><span class="rule-id">ADG002</span> blocking-io-in-async</td><td><a href="#blocking-async-15441d805be3">status/poller.py:32</a></td><td class="snippet"><code>time.sleep(2**attempt)</code></td></tr><tr data-finding="blocking-async-ee914fe70cd1"><td><span class="sev" data-sev="medium">medium</span></td><td class="rule"><span class="rule-id">ADG002</span> blocking-io-in-async</td><td><a href="#blocking-async-ee914fe70cd1">status/poller.py:11</a></td><td class="snippet"><code>with open(job_dir / &quot;state&quot;, encoding=&quot;utf-8&quot;) as handle:</code></td></tr><tr data-finding="swallowed-exceptions-5a667de46fff"><td><span class="sev" data-sev="medium">medium</span></td><td class="rule"><span class="rule-id">ADG001</span> silent-exception-swallow</td><td><a href="#swallowed-exceptions-5a667de46fff">inventory/stock.py:18</a></td><td class="snippet"><code>with suppress(Exception):</code></td></tr><tr data-finding="swallowed-exceptions-6f8f9f3bd0b1"><td><span class="sev" data-sev="medium">medium</span></td><td class="rule"><span class="rule-id">ADG001</span> silent-exception-swallow</td><td><a href="#swallowed-exceptions-6f8f9f3bd0b1">inventory/stock.py:27-28</a></td><td class="snippet"><code>except Exception:</code></td></tr></tbody></table>
+<p id="empty" hidden>No finding matches these filters.</p>
+<section class="case" id="blocking-async" data-case="blocking-async" data-gate="fail"><div class="case-head"><h2>Blocking calls in async code</h2><span class="gate" data-gate="fail">FAIL</span></div><p class="summary">The change calls <code>open</code>, <code>subprocess.run</code> and <code>time.sleep</code> directly inside <code>async def</code>. Each call stops the event loop until it returns.</p><div class="file" data-path="status/poller.py"><h3>status/poller.py</h3><div class="sides" aria-hidden="true"><span>Before</span><span>After</span></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="1"><span class="num">1</span><span class="sign"> </span><code>&quot;&quot;&quot;Wait for a build job to finish.&quot;&quot;&quot;</code></div><div class="line same" data-side="before" data-line="2"><span class="num">2</span><span class="sign"> </span><code></code></div></div><div class="side after"><div class="line same" data-side="after" data-line="1"><span class="num">1</span><span class="sign"> </span><code>&quot;&quot;&quot;Wait for a build job to finish.&quot;&quot;&quot;</code></div><div class="line same" data-side="after" data-line="2"><span class="num">2</span><span class="sign"> </span><code></code></div></div></div><div class="chunk change"><div class="side before"><div class="line del" data-side="before" data-line="3"><span class="num">3</span><span class="sign">-</span><code>import asyncio</code></div></div><div class="side after"><div class="line add" data-side="after" data-line="3"><span class="num">3</span><span class="sign">+</span><code>import subprocess</code></div><div class="line add" data-side="after" data-line="4"><span class="num">4</span><span class="sign">+</span><code>import time</code></div></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="4"><span class="num">4</span><span class="sign"> </span><code>from pathlib import Path</code></div><div class="line same" data-side="before" data-line="5"><span class="num">5</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="6"><span class="num">6</span><span class="sign"> </span><code>ATTEMPTS = 5</code></div><div class="line same" data-side="before" data-line="7"><span class="num">7</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="8"><span class="num">8</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="9"><span class="num">9</span><span class="sign"> </span><code>async def read_state(job_dir: Path) -&gt; str:</code></div></div><div class="side after"><div class="line same" data-side="after" data-line="5"><span class="num">5</span><span class="sign"> </span><code>from pathlib import Path</code></div><div class="line same" data-side="after" data-line="6"><span class="num">6</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="7"><span class="num">7</span><span class="sign"> </span><code>ATTEMPTS = 5</code></div><div class="line same" data-side="after" data-line="8"><span class="num">8</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="9"><span class="num">9</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="10"><span class="num">10</span><span class="sign"> </span><code>async def read_state(job_dir: Path) -&gt; str:</code></div></div></div><div class="chunk change"><div class="side before"><div class="line del" data-side="before" data-line="10"><span class="num">10</span><span class="sign">-</span><code>    state = await asyncio.to_thread((job_dir / &quot;state&quot;).read_text, encoding=&quot;utf-8&quot;)</code></div><div class="line del" data-side="before" data-line="11"><span class="num">11</span><span class="sign">-</span><code>    return state.strip()</code></div></div><div class="side after"><div class="line add" data-side="after" data-line="11" data-findings="blocking-async-ee914fe70cd1" data-sev="medium"><span class="num">11</span><span class="sign">+</span><code>    with <mark data-findings="blocking-async-ee914fe70cd1" data-sev="medium">open(job_dir / &quot;state&quot;, encoding=&quot;utf-8&quot;)</mark> as handle:</code></div><article class="finding" id="blocking-async-ee914fe70cd1" tabindex="-1" aria-labelledby="blocking-async-ee914fe70cd1-h" data-case="blocking-async" data-rule="ADG002" data-severity="medium" data-fingerprint="ee914fe70cd1956f82b5b3e8eedc8a7d" data-path="status/poller.py" data-start-line="11" data-end-line="11"><h4 id="blocking-async-ee914fe70cd1-h"><span class="sev" data-sev="medium">medium</span> <span class="rule-id">ADG002</span> <span class="rule-name">blocking-io-in-async</span></h4><p class="message"><code>open</code> blocks the event loop inside <code>async def read_state</code>: use an async client or <code>await asyncio.to_thread(...)</code>.</p><p class="where"><span class="place">status/poller.py:11</span><span>confidence <span class="confidence">0.95</span></span></p></article><div class="line add" data-side="after" data-line="12"><span class="num">12</span><span class="sign">+</span><code>        return handle.read().strip()</code></div><div class="line add" data-side="after" data-line="13"><span class="num">13</span><span class="sign">+</span><code></code></div><div class="line add" data-side="after" data-line="14"><span class="num">14</span><span class="sign">+</span><code></code></div><div class="line add" data-side="after" data-line="15"><span class="num">15</span><span class="sign">+</span><code>async def current_revision(job_dir: Path) -&gt; str:</code></div><div class="line add" data-side="after" data-line="16" data-findings="blocking-async-bb2211cc854c" data-sev="high"><span class="num">16</span><span class="sign">+</span><code>    result = <mark data-findings="blocking-async-bb2211cc854c" data-sev="high">subprocess.run(</mark></code></div><div class="line add" data-side="after" data-line="17" data-findings="blocking-async-bb2211cc854c" data-sev="high"><span class="num">17</span><span class="sign">+</span><code>        <mark data-findings="blocking-async-bb2211cc854c" data-sev="high">[&quot;git&quot;, &quot;rev-parse&quot;, &quot;HEAD&quot;],</mark></code></div><div class="line add" data-side="after" data-line="18" data-findings="blocking-async-bb2211cc854c" data-sev="high"><span class="num">18</span><span class="sign">+</span><code>        <mark data-findings="blocking-async-bb2211cc854c" data-sev="high">cwd=job_dir,</mark></code></div><div class="line add" data-side="after" data-line="19" data-findings="blocking-async-bb2211cc854c" data-sev="high"><span class="num">19</span><span class="sign">+</span><code>        <mark data-findings="blocking-async-bb2211cc854c" data-sev="high">capture_output=True,</mark></code></div><div class="line add" data-side="after" data-line="20" data-findings="blocking-async-bb2211cc854c" data-sev="high"><span class="num">20</span><span class="sign">+</span><code>        <mark data-findings="blocking-async-bb2211cc854c" data-sev="high">text=True,</mark></code></div><div class="line add" data-side="after" data-line="21" data-findings="blocking-async-bb2211cc854c" data-sev="high"><span class="num">21</span><span class="sign">+</span><code>        <mark data-findings="blocking-async-bb2211cc854c" data-sev="high">timeout=10,</mark></code></div><div class="line add" data-side="after" data-line="22" data-findings="blocking-async-bb2211cc854c" data-sev="high"><span class="num">22</span><span class="sign">+</span><code>        <mark data-findings="blocking-async-bb2211cc854c" data-sev="high">check=True,</mark></code></div><div class="line add" data-side="after" data-line="23" data-findings="blocking-async-bb2211cc854c" data-sev="high"><span class="num">23</span><span class="sign">+</span><code>    <mark data-findings="blocking-async-bb2211cc854c" data-sev="high">)</mark></code></div><article class="finding" id="blocking-async-bb2211cc854c" tabindex="-1" aria-labelledby="blocking-async-bb2211cc854c-h" data-case="blocking-async" data-rule="ADG002" data-severity="high" data-fingerprint="bb2211cc854c11fea9b339aa83bc78a2" data-path="status/poller.py" data-start-line="16" data-end-line="23"><h4 id="blocking-async-bb2211cc854c-h"><span class="sev" data-sev="high">high</span> <span class="rule-id">ADG002</span> <span class="rule-name">blocking-io-in-async</span></h4><p class="message"><code>subprocess.run</code> blocks the event loop inside <code>async def current_revision</code>: use an async client or <code>await asyncio.to_thread(...)</code>.</p><p class="where"><span class="place">status/poller.py:16-23</span><span>confidence <span class="confidence">0.95</span></span></p></article><div class="line add" data-side="after" data-line="24"><span class="num">24</span><span class="sign">+</span><code>    return result.stdout.strip()</code></div></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="12"><span class="num">12</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="13"><span class="num">13</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="14"><span class="num">14</span><span class="sign"> </span><code>async def wait_for_job(job_dir: Path) -&gt; str:</code></div><div class="line same" data-side="before" data-line="15"><span class="num">15</span><span class="sign"> </span><code>    for attempt in range(ATTEMPTS):</code></div><div class="line same" data-side="before" data-line="16"><span class="num">16</span><span class="sign"> </span><code>        state = await read_state(job_dir)</code></div><div class="line same" data-side="before" data-line="17"><span class="num">17</span><span class="sign"> </span><code>        if state != &quot;running&quot;:</code></div></div><div class="side after"><div class="line same" data-side="after" data-line="25"><span class="num">25</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="26"><span class="num">26</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="27"><span class="num">27</span><span class="sign"> </span><code>async def wait_for_job(job_dir: Path) -&gt; str:</code></div><div class="line same" data-side="after" data-line="28"><span class="num">28</span><span class="sign"> </span><code>    for attempt in range(ATTEMPTS):</code></div><div class="line same" data-side="after" data-line="29"><span class="num">29</span><span class="sign"> </span><code>        state = await read_state(job_dir)</code></div><div class="line same" data-side="after" data-line="30"><span class="num">30</span><span class="sign"> </span><code>        if state != &quot;running&quot;:</code></div></div></div><div class="chunk change"><div class="side before"><div class="line del" data-side="before" data-line="18"><span class="num">18</span><span class="sign">-</span><code>            return state</code></div><div class="line del" data-side="before" data-line="19"><span class="num">19</span><span class="sign">-</span><code>        await asyncio.sleep(2**attempt)</code></div></div><div class="side after"><div class="line add" data-side="after" data-line="31"><span class="num">31</span><span class="sign">+</span><code>            return f&quot;{state} at {await current_revision(job_dir)}&quot;</code></div><div class="line add" data-side="after" data-line="32" data-findings="blocking-async-15441d805be3" data-sev="high"><span class="num">32</span><span class="sign">+</span><code>        <mark data-findings="blocking-async-15441d805be3" data-sev="high">time.sleep(2**attempt)</mark></code></div><article class="finding" id="blocking-async-15441d805be3" tabindex="-1" aria-labelledby="blocking-async-15441d805be3-h" data-case="blocking-async" data-rule="ADG002" data-severity="high" data-fingerprint="15441d805be35a30390e0524d5ec9954" data-path="status/poller.py" data-start-line="32" data-end-line="32"><h4 id="blocking-async-15441d805be3-h"><span class="sev" data-sev="high">high</span> <span class="rule-id">ADG002</span> <span class="rule-name">blocking-io-in-async</span></h4><p class="message"><code>time.sleep</code> blocks the event loop inside <code>async def wait_for_job</code>: use an async client or <code>await asyncio.to_thread(...)</code>.</p><p class="where"><span class="place">status/poller.py:32</span><span>confidence <span class="confidence">0.95</span></span></p></article></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="20"><span class="num">20</span><span class="sign"> </span><code>    return &quot;timeout&quot;</code></div></div><div class="side after"><div class="line same" data-side="after" data-line="33"><span class="num">33</span><span class="sign"> </span><code>    return &quot;timeout&quot;</code></div></div></div></div><details class="raw"><summary>JSON from adg</summary><pre tabindex="0">{
+  &quot;schema_version&quot;: &quot;1.0&quot;,
+  &quot;tool&quot;: {
+    &quot;name&quot;: &quot;agent-diff-guard&quot;,
+    &quot;version&quot;: &quot;0.1.0&quot;
+  },
+  &quot;files_scanned&quot;: [
+    &quot;status/poller.py&quot;
+  ],
+  &quot;findings&quot;: [
+    {
+      &quot;rule_id&quot;: &quot;ADG002&quot;,
+      &quot;rule_name&quot;: &quot;blocking-io-in-async&quot;,
+      &quot;severity&quot;: &quot;high&quot;,
+      &quot;confidence&quot;: 0.95,
+      &quot;message&quot;: &quot;`subprocess.run` blocks the event loop inside `async def current_revision`: use an async client or `await asyncio.to_thread(...)`.&quot;,
+      &quot;location&quot;: {
+        &quot;path&quot;: &quot;status/poller.py&quot;,
+        &quot;start_line&quot;: 16,
+        &quot;end_line&quot;: 23,
+        &quot;start_column&quot;: 14,
+        &quot;end_column&quot;: 6,
+        &quot;snippet&quot;: &quot;result = subprocess.run(&quot;
+      },
+      &quot;fingerprint&quot;: &quot;bb2211cc854c11fea9b339aa83bc78a2&quot;
+    },
+    {
+      &quot;rule_id&quot;: &quot;ADG002&quot;,
+      &quot;rule_name&quot;: &quot;blocking-io-in-async&quot;,
+      &quot;severity&quot;: &quot;high&quot;,
+      &quot;confidence&quot;: 0.95,
+      &quot;message&quot;: &quot;`time.sleep` blocks the event loop inside `async def wait_for_job`: use an async client or `await asyncio.to_thread(...)`.&quot;,
+      &quot;location&quot;: {
+        &quot;path&quot;: &quot;status/poller.py&quot;,
+        &quot;start_line&quot;: 32,
+        &quot;end_line&quot;: 32,
+        &quot;start_column&quot;: 9,
+        &quot;end_column&quot;: 31,
+        &quot;snippet&quot;: &quot;time.sleep(2**attempt)&quot;
+      },
+      &quot;fingerprint&quot;: &quot;15441d805be35a30390e0524d5ec9954&quot;
+    },
+    {
+      &quot;rule_id&quot;: &quot;ADG002&quot;,
+      &quot;rule_name&quot;: &quot;blocking-io-in-async&quot;,
+      &quot;severity&quot;: &quot;medium&quot;,
+      &quot;confidence&quot;: 0.95,
+      &quot;message&quot;: &quot;`open` blocks the event loop inside `async def read_state`: use an async client or `await asyncio.to_thread(...)`.&quot;,
+      &quot;location&quot;: {
+        &quot;path&quot;: &quot;status/poller.py&quot;,
+        &quot;start_line&quot;: 11,
+        &quot;end_line&quot;: 11,
+        &quot;start_column&quot;: 10,
+        &quot;end_column&quot;: 51,
+        &quot;snippet&quot;: &quot;with open(job_dir / \&quot;state\&quot;, encoding=\&quot;utf-8\&quot;) as handle:&quot;
+      },
+      &quot;fingerprint&quot;: &quot;ee914fe70cd1956f82b5b3e8eedc8a7d&quot;
+    }
+  ],
+  &quot;parse_issues&quot;: [],
+  &quot;fail_on&quot;: &quot;high&quot;,
+  &quot;gate&quot;: &quot;fail&quot;
+}
+</pre></details></section><section class="case" id="swallowed-exceptions" data-case="swallowed-exceptions" data-gate="warn"><div class="case-head"><h2>Swallowed exceptions</h2><span class="gate" data-gate="warn">WARN</span></div><p class="summary">The change replaces a logged, narrow handler with <code>except Exception: continue</code> and hides a failed file move behind <code>suppress(Exception)</code>.</p><div class="file" data-path="inventory/stock.py"><h3>inventory/stock.py</h3><div class="sides" aria-hidden="true"><span>Before</span><span>After</span></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="1"><span class="num">1</span><span class="sign"> </span><code>&quot;&quot;&quot;Import stock levels from a CSV export.&quot;&quot;&quot;</code></div><div class="line same" data-side="before" data-line="2"><span class="num">2</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="3"><span class="num">3</span><span class="sign"> </span><code>import csv</code></div><div class="line same" data-side="before" data-line="4"><span class="num">4</span><span class="sign"> </span><code>import logging</code></div></div><div class="side after"><div class="line same" data-side="after" data-line="1"><span class="num">1</span><span class="sign"> </span><code>&quot;&quot;&quot;Import stock levels from a CSV export.&quot;&quot;&quot;</code></div><div class="line same" data-side="after" data-line="2"><span class="num">2</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="3"><span class="num">3</span><span class="sign"> </span><code>import csv</code></div><div class="line same" data-side="after" data-line="4"><span class="num">4</span><span class="sign"> </span><code>import logging</code></div></div></div><div class="chunk change"><div class="side before"></div><div class="side after"><div class="line add" data-side="after" data-line="5"><span class="num">5</span><span class="sign">+</span><code>import shutil</code></div><div class="line add" data-side="after" data-line="6"><span class="num">6</span><span class="sign">+</span><code>from contextlib import suppress</code></div></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="5"><span class="num">5</span><span class="sign"> </span><code>from pathlib import Path</code></div><div class="line same" data-side="before" data-line="6"><span class="num">6</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="7"><span class="num">7</span><span class="sign"> </span><code>log = logging.getLogger(__name__)</code></div><div class="line same" data-side="before" data-line="8"><span class="num">8</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="9"><span class="num">9</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="10"><span class="num">10</span><span class="sign"> </span><code>def read_rows(path: Path) -&gt; list[dict[str, str]]:</code></div><div class="line same" data-side="before" data-line="11"><span class="num">11</span><span class="sign"> </span><code>    with path.open(newline=&quot;&quot;, encoding=&quot;utf-8&quot;) as handle:</code></div><div class="line same" data-side="before" data-line="12"><span class="num">12</span><span class="sign"> </span><code>        return list(csv.DictReader(handle))</code></div><div class="line same" data-side="before" data-line="13"><span class="num">13</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="14"><span class="num">14</span><span class="sign"> </span><code></code></div></div><div class="side after"><div class="line same" data-side="after" data-line="7"><span class="num">7</span><span class="sign"> </span><code>from pathlib import Path</code></div><div class="line same" data-side="after" data-line="8"><span class="num">8</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="9"><span class="num">9</span><span class="sign"> </span><code>log = logging.getLogger(__name__)</code></div><div class="line same" data-side="after" data-line="10"><span class="num">10</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="11"><span class="num">11</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="12"><span class="num">12</span><span class="sign"> </span><code>def read_rows(path: Path) -&gt; list[dict[str, str]]:</code></div><div class="line same" data-side="after" data-line="13"><span class="num">13</span><span class="sign"> </span><code>    with path.open(newline=&quot;&quot;, encoding=&quot;utf-8&quot;) as handle:</code></div><div class="line same" data-side="after" data-line="14"><span class="num">14</span><span class="sign"> </span><code>        return list(csv.DictReader(handle))</code></div><div class="line same" data-side="after" data-line="15"><span class="num">15</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="16"><span class="num">16</span><span class="sign"> </span><code></code></div></div></div><div class="chunk change"><div class="side before"></div><div class="side after"><div class="line add" data-side="after" data-line="17"><span class="num">17</span><span class="sign">+</span><code>def archive(path: Path) -&gt; None:</code></div><div class="line add" data-side="after" data-line="18" data-findings="swallowed-exceptions-5a667de46fff" data-sev="medium"><span class="num">18</span><span class="sign">+</span><code>    with <mark data-findings="swallowed-exceptions-5a667de46fff" data-sev="medium">suppress(Exception)</mark>:</code></div><article class="finding" id="swallowed-exceptions-5a667de46fff" tabindex="-1" aria-labelledby="swallowed-exceptions-5a667de46fff-h" data-case="swallowed-exceptions" data-rule="ADG001" data-severity="medium" data-fingerprint="5a667de46fff9679079fec48ed685c9f" data-path="inventory/stock.py" data-start-line="18" data-end-line="18"><h4 id="swallowed-exceptions-5a667de46fff-h"><span class="sev" data-sev="medium">medium</span> <span class="rule-id">ADG001</span> <span class="rule-name">silent-exception-swallow</span></h4><p class="message"><code>suppress(Exception)</code> swallows every error silently: log it, re-raise, or catch a narrower type.</p><p class="where"><span class="place">inventory/stock.py:18</span><span>confidence <span class="confidence">0.95</span></span></p></article><div class="line add" data-side="after" data-line="19"><span class="num">19</span><span class="sign">+</span><code>        shutil.move(path, path.with_suffix(&quot;.done&quot;))</code></div><div class="line add" data-side="after" data-line="20"><span class="num">20</span><span class="sign">+</span><code></code></div><div class="line add" data-side="after" data-line="21"><span class="num">21</span><span class="sign">+</span><code></code></div></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="15"><span class="num">15</span><span class="sign"> </span><code>def import_stock(path: Path, stock: dict[str, int]) -&gt; int:</code></div><div class="line same" data-side="before" data-line="16"><span class="num">16</span><span class="sign"> </span><code>    imported = 0</code></div><div class="line same" data-side="before" data-line="17"><span class="num">17</span><span class="sign"> </span><code>    for row in read_rows(path):</code></div><div class="line same" data-side="before" data-line="18"><span class="num">18</span><span class="sign"> </span><code>        try:</code></div><div class="line same" data-side="before" data-line="19"><span class="num">19</span><span class="sign"> </span><code>            stock[row[&quot;sku&quot;]] = int(row[&quot;quantity&quot;])</code></div></div><div class="side after"><div class="line same" data-side="after" data-line="22"><span class="num">22</span><span class="sign"> </span><code>def import_stock(path: Path, stock: dict[str, int]) -&gt; int:</code></div><div class="line same" data-side="after" data-line="23"><span class="num">23</span><span class="sign"> </span><code>    imported = 0</code></div><div class="line same" data-side="after" data-line="24"><span class="num">24</span><span class="sign"> </span><code>    for row in read_rows(path):</code></div><div class="line same" data-side="after" data-line="25"><span class="num">25</span><span class="sign"> </span><code>        try:</code></div><div class="line same" data-side="after" data-line="26"><span class="num">26</span><span class="sign"> </span><code>            stock[row[&quot;sku&quot;]] = int(row[&quot;quantity&quot;])</code></div></div></div><div class="chunk change"><div class="side before"><div class="line del" data-side="before" data-line="20"><span class="num">20</span><span class="sign">-</span><code>        except (KeyError, ValueError) as exc:</code></div><div class="line del" data-side="before" data-line="21"><span class="num">21</span><span class="sign">-</span><code>            log.warning(&quot;skipped row %r: %s&quot;, row, exc)</code></div></div><div class="side after"><div class="line add" data-side="after" data-line="27" data-findings="swallowed-exceptions-6f8f9f3bd0b1" data-sev="medium"><span class="num">27</span><span class="sign">+</span><code>        <mark data-findings="swallowed-exceptions-6f8f9f3bd0b1" data-sev="medium">except Exception:</mark></code></div></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="22"><span class="num">22</span><span class="sign"> </span><code>            continue</code></div></div><div class="side after"><div class="line same" data-side="after" data-line="28" data-findings="swallowed-exceptions-6f8f9f3bd0b1" data-sev="medium"><span class="num">28</span><span class="sign"> </span><code>            <mark data-findings="swallowed-exceptions-6f8f9f3bd0b1" data-sev="medium">continue</mark></code></div><article class="finding" id="swallowed-exceptions-6f8f9f3bd0b1" tabindex="-1" aria-labelledby="swallowed-exceptions-6f8f9f3bd0b1-h" data-case="swallowed-exceptions" data-rule="ADG001" data-severity="medium" data-fingerprint="6f8f9f3bd0b140a193b004ae01deac9c" data-path="inventory/stock.py" data-start-line="27" data-end-line="28"><h4 id="swallowed-exceptions-6f8f9f3bd0b1-h"><span class="sev" data-sev="medium">medium</span> <span class="rule-id">ADG001</span> <span class="rule-name">silent-exception-swallow</span></h4><p class="message"><code>except Exception</code> swallows every error silently: log it, re-raise, or catch a narrower type.</p><p class="where"><span class="place">inventory/stock.py:27-28</span><span>confidence <span class="confidence">0.95</span></span></p></article></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="23"><span class="num">23</span><span class="sign"> </span><code>        imported += 1</code></div></div><div class="side after"><div class="line same" data-side="after" data-line="29"><span class="num">29</span><span class="sign"> </span><code>        imported += 1</code></div></div></div><div class="chunk change"><div class="side before"></div><div class="side after"><div class="line add" data-side="after" data-line="30"><span class="num">30</span><span class="sign">+</span><code>    archive(path)</code></div><div class="line add" data-side="after" data-line="31"><span class="num">31</span><span class="sign">+</span><code>    log.info(&quot;imported %d rows from %s&quot;, imported, path)</code></div></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="24"><span class="num">24</span><span class="sign"> </span><code>    return imported</code></div></div><div class="side after"><div class="line same" data-side="after" data-line="32"><span class="num">32</span><span class="sign"> </span><code>    return imported</code></div></div></div></div><details class="raw"><summary>JSON from adg</summary><pre tabindex="0">{
+  &quot;schema_version&quot;: &quot;1.0&quot;,
+  &quot;tool&quot;: {
+    &quot;name&quot;: &quot;agent-diff-guard&quot;,
+    &quot;version&quot;: &quot;0.1.0&quot;
+  },
+  &quot;files_scanned&quot;: [
+    &quot;inventory/stock.py&quot;
+  ],
+  &quot;findings&quot;: [
+    {
+      &quot;rule_id&quot;: &quot;ADG001&quot;,
+      &quot;rule_name&quot;: &quot;silent-exception-swallow&quot;,
+      &quot;severity&quot;: &quot;medium&quot;,
+      &quot;confidence&quot;: 0.95,
+      &quot;message&quot;: &quot;`suppress(Exception)` swallows every error silently: log it, re-raise, or catch a narrower type.&quot;,
+      &quot;location&quot;: {
+        &quot;path&quot;: &quot;inventory/stock.py&quot;,
+        &quot;start_line&quot;: 18,
+        &quot;end_line&quot;: 18,
+        &quot;start_column&quot;: 10,
+        &quot;end_column&quot;: 29,
+        &quot;snippet&quot;: &quot;with suppress(Exception):&quot;
+      },
+      &quot;fingerprint&quot;: &quot;5a667de46fff9679079fec48ed685c9f&quot;
+    },
+    {
+      &quot;rule_id&quot;: &quot;ADG001&quot;,
+      &quot;rule_name&quot;: &quot;silent-exception-swallow&quot;,
+      &quot;severity&quot;: &quot;medium&quot;,
+      &quot;confidence&quot;: 0.95,
+      &quot;message&quot;: &quot;`except Exception` swallows every error silently: log it, re-raise, or catch a narrower type.&quot;,
+      &quot;location&quot;: {
+        &quot;path&quot;: &quot;inventory/stock.py&quot;,
+        &quot;start_line&quot;: 27,
+        &quot;end_line&quot;: 28,
+        &quot;start_column&quot;: 9,
+        &quot;end_column&quot;: 21,
+        &quot;snippet&quot;: &quot;except Exception:&quot;
+      },
+      &quot;fingerprint&quot;: &quot;6f8f9f3bd0b140a193b004ae01deac9c&quot;
+    }
+  ],
+  &quot;parse_issues&quot;: [],
+  &quot;fail_on&quot;: &quot;high&quot;,
+  &quot;gate&quot;: &quot;warn&quot;
+}
+</pre></details></section><section class="case" id="clean-control" data-case="clean-control" data-gate="pass"><div class="case-head"><h2>Clean control</h2><span class="gate" data-gate="pass">PASS</span></div><p class="summary">A change of the same kind done safely: an awaited sleep, file work moved to a thread, narrow exception types and a logged timeout. The scan should report nothing.</p><p class="none">adg reported no findings for this diff.</p><div class="file" data-path="notify/outbox.py"><h3>notify/outbox.py</h3><div class="sides" aria-hidden="true"><span>Before</span><span>After</span></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="1"><span class="num">1</span><span class="sign"> </span><code>&quot;&quot;&quot;Queue messages and record what was sent.&quot;&quot;&quot;</code></div><div class="line same" data-side="before" data-line="2"><span class="num">2</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="3"><span class="num">3</span><span class="sign"> </span><code>import asyncio</code></div></div><div class="side after"><div class="line same" data-side="after" data-line="1"><span class="num">1</span><span class="sign"> </span><code>&quot;&quot;&quot;Queue messages and record what was sent.&quot;&quot;&quot;</code></div><div class="line same" data-side="after" data-line="2"><span class="num">2</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="3"><span class="num">3</span><span class="sign"> </span><code>import asyncio</code></div></div></div><div class="chunk change"><div class="side before"></div><div class="side after"><div class="line add" data-side="after" data-line="4"><span class="num">4</span><span class="sign">+</span><code>import logging</code></div><div class="line add" data-side="after" data-line="5"><span class="num">5</span><span class="sign">+</span><code>from contextlib import suppress</code></div></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="4"><span class="num">4</span><span class="sign"> </span><code>from pathlib import Path</code></div><div class="line same" data-side="before" data-line="5"><span class="num">5</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="6"><span class="num">6</span><span class="sign"> </span><code>SEND_TIMEOUT = 5.0</code></div><div class="line same" data-side="before" data-line="7"><span class="num">7</span><span class="sign"> </span><code></code></div></div><div class="side after"><div class="line same" data-side="after" data-line="6"><span class="num">6</span><span class="sign"> </span><code>from pathlib import Path</code></div><div class="line same" data-side="after" data-line="7"><span class="num">7</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="8"><span class="num">8</span><span class="sign"> </span><code>SEND_TIMEOUT = 5.0</code></div><div class="line same" data-side="after" data-line="9"><span class="num">9</span><span class="sign"> </span><code></code></div></div></div><div class="chunk change"><div class="side before"></div><div class="side after"><div class="line add" data-side="after" data-line="10"><span class="num">10</span><span class="sign">+</span><code>log = logging.getLogger(__name__)</code></div><div class="line add" data-side="after" data-line="11"><span class="num">11</span><span class="sign">+</span><code></code></div></div></div><div class="chunk same"><div class="side before" aria-hidden="true"><div class="line same" data-side="before" data-line="8"><span class="num">8</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="9"><span class="num">9</span><span class="sign"> </span><code>def append_line(path: Path, line: str) -&gt; None:</code></div><div class="line same" data-side="before" data-line="10"><span class="num">10</span><span class="sign"> </span><code>    with path.open(&quot;a&quot;, encoding=&quot;utf-8&quot;) as handle:</code></div><div class="line same" data-side="before" data-line="11"><span class="num">11</span><span class="sign"> </span><code>        handle.write(line + &quot;\n&quot;)</code></div><div class="line same" data-side="before" data-line="12"><span class="num">12</span><span class="sign"> </span><code></code></div><div class="line same" data-side="before" data-line="13"><span class="num">13</span><span class="sign"> </span><code></code></div></div><div class="side after"><div class="line same" data-side="after" data-line="12"><span class="num">12</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="13"><span class="num">13</span><span class="sign"> </span><code>def append_line(path: Path, line: str) -&gt; None:</code></div><div class="line same" data-side="after" data-line="14"><span class="num">14</span><span class="sign"> </span><code>    with path.open(&quot;a&quot;, encoding=&quot;utf-8&quot;) as handle:</code></div><div class="line same" data-side="after" data-line="15"><span class="num">15</span><span class="sign"> </span><code>        handle.write(line + &quot;\n&quot;)</code></div><div class="line same" data-side="after" data-line="16"><span class="num">16</span><span class="sign"> </span><code></code></div><div class="line same" data-side="after" data-line="17"><span class="num">17</span><span class="sign"> </span><code></code></div></div></div><div class="chunk change"><div class="side before"><div class="line del" data-side="before" data-line="14"><span class="num">14</span><span class="sign">-</span><code>async def send(queue: asyncio.Queue[str], message: str) -&gt; None:</code></div><div class="line del" data-side="before" data-line="15"><span class="num">15</span><span class="sign">-</span><code>    await queue.put(message)</code></div></div><div class="side after"><div class="line add" data-side="after" data-line="18"><span class="num">18</span><span class="sign">+</span><code>async def send(queue: asyncio.Queue[str], message: str, audit: Path) -&gt; bool:</code></div><div class="line add" data-side="after" data-line="19"><span class="num">19</span><span class="sign">+</span><code>    try:</code></div><div class="line add" data-side="after" data-line="20"><span class="num">20</span><span class="sign">+</span><code>        await asyncio.wait_for(queue.put(message), timeout=SEND_TIMEOUT)</code></div><div class="line add" data-side="after" data-line="21"><span class="num">21</span><span class="sign">+</span><code>    except TimeoutError:</code></div><div class="line add" data-side="after" data-line="22"><span class="num">22</span><span class="sign">+</span><code>        log.warning(&quot;queue full, dropped a message of %d characters&quot;, len(message))</code></div><div class="line add" data-side="after" data-line="23"><span class="num">23</span><span class="sign">+</span><code>        return False</code></div><div class="line add" data-side="after" data-line="24"><span class="num">24</span><span class="sign">+</span><code>    await asyncio.to_thread(append_line, audit, message)</code></div><div class="line add" data-side="after" data-line="25"><span class="num">25</span><span class="sign">+</span><code>    await asyncio.sleep(0)</code></div><div class="line add" data-side="after" data-line="26"><span class="num">26</span><span class="sign">+</span><code>    return True</code></div><div class="line add" data-side="after" data-line="27"><span class="num">27</span><span class="sign">+</span><code></code></div><div class="line add" data-side="after" data-line="28"><span class="num">28</span><span class="sign">+</span><code></code></div><div class="line add" data-side="after" data-line="29"><span class="num">29</span><span class="sign">+</span><code>def forget(pending: dict[str, str], message_id: str) -&gt; None:</code></div><div class="line add" data-side="after" data-line="30"><span class="num">30</span><span class="sign">+</span><code>    with suppress(KeyError):</code></div><div class="line add" data-side="after" data-line="31"><span class="num">31</span><span class="sign">+</span><code>        del pending[message_id]</code></div></div></div></div><details class="raw"><summary>JSON from adg</summary><pre tabindex="0">{
+  &quot;schema_version&quot;: &quot;1.0&quot;,
+  &quot;tool&quot;: {
+    &quot;name&quot;: &quot;agent-diff-guard&quot;,
+    &quot;version&quot;: &quot;0.1.0&quot;
+  },
+  &quot;files_scanned&quot;: [
+    &quot;notify/outbox.py&quot;
+  ],
+  &quot;findings&quot;: [],
+  &quot;parse_issues&quot;: [],
+  &quot;fail_on&quot;: &quot;high&quot;,
+  &quot;gate&quot;: &quot;pass&quot;
+}
+</pre></details></section>
+</main>
+<footer><p>Made from the JSON output of <span class="tool">agent-diff-guard 0.1.0</span>.
+Line numbers in findings refer to the After side. No finding means that no rule matched; it does not
+prove that the code is correct.</p></footer>
+<dialog id="keys" aria-labelledby="keys-h"><h2 id="keys-h">Keyboard shortcuts</h2><table><tbody><tr><th scope="row"><kbd>j</kbd></th><td>Next finding on the page</td></tr><tr><th scope="row"><kbd>k</kbd></th><td>Previous finding on the page</td></tr><tr><th scope="row"><kbd>/</kbd></th><td>Go to the text filter</td></tr><tr><th scope="row"><kbd>Esc</kbd></th><td>Clear all filters</td></tr><tr><th scope="row"><kbd>?</kbd></th><td>Show this list</td></tr></tbody></table><label class="toggle"><input type="checkbox" id="keys-on" checked> Use single-key shortcuts</label><form method="dialog"><button>Close</button></form></dialog>
+<script>
+(() => {
+  "use strict";
+  // The page is complete without this script. It adds filters and keyboard navigation.
+  const RANK = ["info", "low", "medium", "high", "critical"];
+  const form = document.getElementById("filters");
+  const status = document.getElementById("status");
+  const empty = document.getElementById("empty");
+  const dialog = document.getElementById("keys");
+  const singleKeys = document.getElementById("keys-on");
+  const index = document.querySelector("table.index");
+  const sections = [...document.querySelectorAll("section.case")];
+  const findings = [...document.querySelectorAll("article.finding")];
+  const rows = new Map([...index.querySelectorAll("tr[data-finding]")].map((row) => [row.dataset.finding, row]));
+  const hits = [...document.querySelectorAll("[data-findings]")].map((el) => [el, el.dataset.findings.split(" ")]);
+  const severity = new Map(findings.map((f) => [f.id, f.dataset.severity]));
+  const haystack = new Map(
+    findings.map((f) => [f.id, `${f.textContent} ${rows.get(f.id).textContent}`.toLowerCase()]),
+  );
+
+  const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const visible = () => findings.filter((f) => !f.hidden);
+
+  function apply() {
+    const want = Object.fromEntries(new FormData(form));
+    const text = want.q.trim().toLowerCase();
+    const narrowed = Boolean(want.rule || want.severity || text);
+    for (const f of findings) {
+      f.hidden = !(
+        (!want.case || f.dataset.case === want.case) &&
+        (!want.rule || f.dataset.rule === want.rule) &&
+        (!want.severity || f.dataset.severity === want.severity) &&
+        (!text || haystack.get(f.id).includes(text))
+      );
+      rows.get(f.id).hidden = f.hidden;
+    }
+    const shown = visible();
+    const ids = new Set(shown.map((f) => f.id));
+    for (const [el, all] of hits) {
+      const left = all.filter((id) => ids.has(id)).map((id) => severity.get(id));
+      if (left.length) el.dataset.sev = left.reduce((a, b) => (RANK.indexOf(b) > RANK.indexOf(a) ? b : a));
+      else delete el.dataset.sev;
+    }
+    for (const s of sections) {
+      const inCase = !want.case || s.dataset.case === want.case;
+      s.hidden = !inCase || (narrowed && !shown.some((f) => f.dataset.case === s.dataset.case));
+    }
+    const open = sections.filter((s) => !s.hidden).length;
+    index.hidden = shown.length === 0;
+    empty.hidden = open > 0;
+    status.textContent =
+      `Showing ${shown.length} of ${count(findings.length, "finding")} ` +
+      `in ${open} of ${count(sections.length, "diff")}.`;
+  }
+
+  function clear() {
+    form.reset();
+    apply();
+  }
+
+  function step(delta) {
+    const shown = visible();
+    if (!shown.length) return;
+    const here = document.activeElement.closest("article.finding") || document.querySelector("article.finding:target");
+    const at = shown.indexOf(here);
+    const next = at < 0 ? (delta > 0 ? 0 : shown.length - 1) : (at + delta + shown.length) % shown.length;
+    shown[next].focus({ preventScroll: true });
+    shown[next].scrollIntoView({ block: "center" });
+  }
+
+  form.addEventListener("input", apply);
+  form.addEventListener("submit", (event) => event.preventDefault());
+  document.getElementById("clear").addEventListener("click", clear);
+  document.getElementById("keys-open").addEventListener("click", () => dialog.showModal());
+
+  document.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || dialog.open) return;
+    if (event.key === "Escape") {
+      if (!event.target.closest("select")) clear(); // in a select, Esc only closes its list
+      return;
+    }
+    if (!singleKeys.checked || event.target.closest("input, select, textarea")) return;
+    const action = {
+      j: () => step(1),
+      k: () => step(-1),
+      "/": () => form.elements.q.focus(),
+      "?": () => dialog.showModal(),
+    }[event.key];
+    if (action) {
+      event.preventDefault();
+      action();
+    }
+  });
+
+  // A link to a finding must work even when a filter hides it.
+  window.addEventListener("hashchange", () => {
+    const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (target && target.closest("[hidden]")) {
+      clear();
+      target.scrollIntoView();
+    }
+  });
+
+  form.hidden = false;
+  apply();
+})();
+</script>
+</body>
+</html>

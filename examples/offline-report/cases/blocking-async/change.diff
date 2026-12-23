@@ -1,0 +1,43 @@
+diff --git a/status/poller.py b/status/poller.py
+index ae2db2a..f550ac2 100644
+--- a/status/poller.py
++++ b/status/poller.py
+@@ -1,20 +1,33 @@
+ """Wait for a build job to finish."""
+ 
+-import asyncio
++import subprocess
++import time
+ from pathlib import Path
+ 
+ ATTEMPTS = 5
+ 
+ 
+ async def read_state(job_dir: Path) -> str:
+-    state = await asyncio.to_thread((job_dir / "state").read_text, encoding="utf-8")
+-    return state.strip()
++    with open(job_dir / "state", encoding="utf-8") as handle:
++        return handle.read().strip()
++
++
++async def current_revision(job_dir: Path) -> str:
++    result = subprocess.run(
++        ["git", "rev-parse", "HEAD"],
++        cwd=job_dir,
++        capture_output=True,
++        text=True,
++        timeout=10,
++        check=True,
++    )
++    return result.stdout.strip()
+ 
+ 
+ async def wait_for_job(job_dir: Path) -> str:
+     for attempt in range(ATTEMPTS):
+         state = await read_state(job_dir)
+         if state != "running":
+-            return state
+-        await asyncio.sleep(2**attempt)
++            return f"{state} at {await current_revision(job_dir)}"
++        time.sleep(2**attempt)
+     return "timeout"

@@ -1,0 +1,38 @@
+diff --git a/notify/outbox.py b/notify/outbox.py
+index adeb0da..b2a5771 100644
+--- a/notify/outbox.py
++++ b/notify/outbox.py
+@@ -1,15 +1,31 @@
+ """Queue messages and record what was sent."""
+ 
+ import asyncio
++import logging
++from contextlib import suppress
+ from pathlib import Path
+ 
+ SEND_TIMEOUT = 5.0
+ 
++log = logging.getLogger(__name__)
++
+ 
+ def append_line(path: Path, line: str) -> None:
+     with path.open("a", encoding="utf-8") as handle:
+         handle.write(line + "\n")
+ 
+ 
+-async def send(queue: asyncio.Queue[str], message: str) -> None:
+-    await queue.put(message)
++async def send(queue: asyncio.Queue[str], message: str, audit: Path) -> bool:
++    try:
++        await asyncio.wait_for(queue.put(message), timeout=SEND_TIMEOUT)
++    except TimeoutError:
++        log.warning("queue full, dropped a message of %d characters", len(message))
++        return False
++    await asyncio.to_thread(append_line, audit, message)
++    await asyncio.sleep(0)
++    return True
++
++
++def forget(pending: dict[str, str], message_id: str) -> None:
++    with suppress(KeyError):
++        del pending[message_id]

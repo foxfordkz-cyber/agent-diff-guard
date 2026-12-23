@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "tool": {
+    "name": "agent-diff-guard",
+    "version": "0.1.0"
+  },
+  "files_scanned": [
+    "notify/outbox.py"
+  ],
+  "findings": [],
+  "parse_issues": [],
+  "fail_on": "high",
+  "gate": "pass"
+}

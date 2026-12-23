@@ -1,0 +1,40 @@
+{
+  "title": "agent-diff-guard on three small diffs",
+  "intro": "Every verdict, rule, line number and message below was read from the JSON that `adg scan --format json` printed for these diffs. The code is synthetic: it was written for this page and belongs to no real project.",
+  "cases": [
+    {
+      "id": "blocking-async",
+      "title": "Blocking calls in async code",
+      "summary": "The change calls `open`, `subprocess.run` and `time.sleep` directly inside `async def`. Each call stops the event loop until it returns.",
+      "expect": {
+        "gate": "fail",
+        "findings": [
+          ["ADG002", "status/poller.py", 11],
+          ["ADG002", "status/poller.py", 16],
+          ["ADG002", "status/poller.py", 32]
+        ]
+      }
+    },
+    {
+      "id": "swallowed-exceptions",
+      "title": "Swallowed exceptions",
+      "summary": "The change replaces a logged, narrow handler with `except Exception: continue` and hides a failed file move behind `suppress(Exception)`.",
+      "expect": {
+        "gate": "warn",
+        "findings": [
+          ["ADG001", "inventory/stock.py", 18],
+          ["ADG001", "inventory/stock.py", 27]
+        ]
+      }
+    },
+    {
+      "id": "clean-control",
+      "title": "Clean control",
+      "summary": "A change of the same kind done safely: an awaited sleep, file work moved to a thread, narrow exception types and a logged timeout. The scan should report nothing.",
+      "expect": {
+        "gate": "pass",
+        "findings": []
+      }
+    }
+  ]
+}
