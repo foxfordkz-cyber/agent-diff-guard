@@ -1,0 +1,91 @@
+name: release
+
+# Builds the sdist and wheel on every pull request and on main, and checks that the wheel installs
+# and runs. On a tag v<version> it also publishes to PyPI through Trusted Publishing (no API token).
+#
+# Before the first release, the repository owner adds a pending trusted publisher on PyPI
+# (project agent-diff-guard, this repository, workflow release.yml, environment pypi). Until then
+# a tag push fails at the upload step, after the build and wheel checks have run.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
+      - name: Tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ ! -f "dist/agent_diff_guard-${version}-py3-none-any.whl" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match the built version:" >&2
+            ls dist >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  check-wheel:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the wheel into a clean virtual environment and run it
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          bin="$RUNNER_TEMP/wheel-env/bin"
+          [ -d "$bin" ] || bin="$RUNNER_TEMP/wheel-env/Scripts"
+          "$bin/python" -m pip install dist/*.whl
+          "$bin/adg" --version
+          mkdir -p "$RUNNER_TEMP/tree"
+          printf 'def f():\n    try:\n        g()\n    except Exception:\n        pass\n' > "$RUNNER_TEMP/tree/app.py"
+          printf -- '--- /dev/null\n+++ b/app.py\n@@ -0,0 +1,5 @@\n+def f():\n+    try:\n+        g()\n+    except Exception:\n+        pass\n' > "$RUNNER_TEMP/change.diff"
+          "$bin/adg" scan --diff "$RUNNER_TEMP/change.diff" --root "$RUNNER_TEMP/tree" --format json --output "$RUNNER_TEMP/report.json"
+          "$bin/python" -c "import json, sys; ids = [f['rule_id'] for f in json.load(open(sys.argv[1]))['findings']]; print(ids); assert ids == ['ADG001'], ids" "$RUNNER_TEMP/report.json"
+
+  publish:
+    needs: [build, check-wheel]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/agent-diff-guard
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
