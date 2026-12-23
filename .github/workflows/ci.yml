@@ -26,7 +26,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -e ".[dev]"
       - run: ruff check .
-      - run: ruff format --check src tests evals/build_dataset.py
+      - run: ruff format --check src tests evals/build_dataset.py evals/real/report.py
       - run: mypy
       - run: python evals/build_dataset.py --check
       - run: pytest -q

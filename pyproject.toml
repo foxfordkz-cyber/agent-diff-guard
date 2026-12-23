@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-diff-guard"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Deterministic AST checks for bugs AI coding agents introduce in pull requests"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,14 +14,25 @@ dependencies = [
   "tree-sitter>=0.23",
   "tree-sitter-python>=0.23",
 ]
+keywords = ["ai-agents", "code-review", "static-analysis", "ast", "sarif", "pull-requests"]
 classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+  "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
+mcp = ["mcp>=2.3,<3"]
+# The LLM verifier's Claude adapter. The verifier itself, and its mock, need nothing extra.
+llm = ["anthropic>=2.22,<3"]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11", "mcp>=2.3,<3", "anthropic>=2.22,<3"]
 
 [project.scripts]
 adg = "agent_diff_guard.cli:main"
@@ -29,6 +40,14 @@ agent-diff-guard = "agent_diff_guard.cli:main"
 
 [project.urls]
 Repository = "https://github.com/foxfordkz-cyber/agent-diff-guard"
+Issues = "https://github.com/foxfordkz-cyber/agent-diff-guard/issues"
+Changelog = "https://github.com/foxfordkz-cyber/agent-diff-guard/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/agent_diff_guard/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/evals", "/schemas", "/README.md", "/CHANGELOG.md", "/ARCHITECTURE_SPEC.md", "/pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_diff_guard"]
@@ -47,9 +66,10 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S"]
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S603", "S607"]
 "evals/build_dataset.py" = ["E501"]
+"src/agent_diff_guard/rule_info.py" = ["E501"]
 "evals/real/run.py" = ["S603", "S607"]
 
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["src", "tests", "evals/build_dataset.py"]
+files = ["src", "tests", "evals/build_dataset.py", "evals/real/report.py"]

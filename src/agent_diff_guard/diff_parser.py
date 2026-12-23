@@ -1,8 +1,9 @@
 """Unified diff -> list of FileDiff with post-image line numbers of every added line.
 
 Accepts ``git diff`` output (with or without ``diff --git`` headers, ``index`` lines, ``a/``/``b/``
-prefixes) and plain ``diff -u`` output. CRLF input and Windows ``\\`` separators are normalised to
-POSIX here, at the entry point, so every later stage sees ``dir/file.py``.
+or ``diff.mnemonicPrefix`` prefixes) and plain ``diff -u`` output. CRLF input and Windows ``\\``
+separators are normalised to POSIX here, at the entry point, so every later stage sees
+``dir/file.py``.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ class Hunk:
     new_start: int
     new_len: int
     added: tuple[int, ...]  # post-image line numbers of '+' lines
+    added_text: tuple[str, ...]  # and their text
     old_lines: tuple[str, ...]  # pre-image text of the hunk: its context and '-' lines, in order
 
 
@@ -40,16 +42,24 @@ class FileDiff:
     status: Status
     hunks: tuple[Hunk, ...]
     is_binary: bool = False
+    is_symlink: bool = False  # its one line of text is the path it points at
 
     @property
     def added_lines(self) -> frozenset[int]:
         return frozenset(n for h in self.hunks for n in h.added)
 
+    def matches(self, post: str) -> bool:
+        """Whether `post` has the added lines where the diff has them. If not, their numbers mean nothing:
+        `post` is another version, or git decodes the file differently (`working-tree-encoding`)."""
+        lines = [line.rstrip("\r") for line in post.split("\n")]
+        added = (pair for h in self.hunks for pair in zip(h.added, h.added_text, strict=True))
+        return all(n <= len(lines) and lines[n - 1] == text.rstrip("\r") for n, text in added)
+
     def pre_image(self, post: str) -> str | None:
         """The base version, rebuilt from the post-image and the hunks. None for an added file."""
         if self.status == "added":
             return None
-        lines = post.splitlines()
+        lines = [line.removesuffix("\r") for line in post.removesuffix("\n").split("\n")]  # git's lines, not str's
         out: list[str] = []
         pos = 0
         for h in self.hunks:
@@ -58,7 +68,7 @@ class FileDiff:
             out += h.old_lines
             pos = first + h.new_len
         out += lines[pos:]
-        return "\n".join(out) + "\n"
+        return "\n".join(out).removeprefix("\ufeff") + "\n"
 
 
 def _unquote(raw: str) -> str:
@@ -80,6 +90,18 @@ def _unquote(raw: str) -> str:
     return out.decode("utf-8", errors="replace")
 
 
+# `diff.mnemonicPrefix`: (i)ndex, (w)ork tree, (c)ommit, (o)bject instead of a/ and b/
+_PREFIXES = [("a", "b"), *((o, n) for o in "iwco" for n in "iwco" if o != n)]
+
+
+def _prefixes(header: str) -> tuple[str, str]:
+    """The path prefixes a `diff --git` header uses; ("", "") for `diff.noprefix`."""
+    for old, new in _PREFIXES:
+        if header.startswith((f"{old}/", f'"{old}/')) and (f" {new}/" in header or f' "{new}/' in header):
+            return f"{old}/", f"{new}/"
+    return "", ""
+
+
 def _clean_path(raw: str, prefix: str) -> str | None:
     raw = raw.split("\t", 1)[0]  # `diff -u` appends a tab and a timestamp
     if raw == "/dev/null":
@@ -89,16 +111,16 @@ def _clean_path(raw: str, prefix: str) -> str | None:
     return path.removeprefix("./")
 
 
-def _split_git_header(rest: str) -> tuple[str | None, str | None]:
+def _split_git_header(rest: str, old_prefix: str, new_prefix: str) -> tuple[str | None, str | None]:
     """'a/x b/x' -> ('x', 'x'). Only used when ---/+++ lines are absent (binary, mode-only)."""
     if rest.startswith('"'):
         end = rest.index('"', 1)
-        return _clean_path(rest[: end + 1], "a/"), _clean_path(rest[end + 2 :], "b/")
+        return _clean_path(rest[: end + 1], old_prefix), _clean_path(rest[end + 2 :], new_prefix)
     half = len(rest) // 2
     if rest[half : half + 1] == " ":  # unambiguous when old and new path are equal
-        return _clean_path(rest[:half], "a/"), _clean_path(rest[half + 1 :], "b/")
-    old, _, new = rest.partition(" b/")
-    return _clean_path(old, "a/"), _clean_path("b/" + new, "b/")
+        return _clean_path(rest[:half], old_prefix), _clean_path(rest[half + 1 :], new_prefix)
+    old, _, new = rest.partition(f" {new_prefix}")
+    return _clean_path(old, old_prefix), _clean_path(new, "")
 
 
 @dataclass
@@ -107,6 +129,8 @@ class _Builder:
     new_path: str | None = None
     status: Status = "modified"
     binary: bool = False
+    symlink: bool = False
+    prefixes: tuple[str, str] = ("a/", "b/")
     hunks: list[Hunk] = field(default_factory=list)
 
     def build(self) -> FileDiff | None:
@@ -118,7 +142,7 @@ class _Builder:
             status = "added"
         elif status == "modified" and self.new_path is None:
             status = "deleted"
-        return FileDiff(path, self.old_path, status, tuple(self.hunks), self.binary)
+        return FileDiff(path, self.old_path, status, tuple(self.hunks), self.binary, self.symlink)
 
 
 def parse_unified_diff(text: str) -> list[FileDiff]:
@@ -135,19 +159,23 @@ def parse_unified_diff(text: str) -> list[FileDiff]:
         line = lines[i]
         if line.startswith("diff --git "):
             flush()
-            cur = _Builder()
-            cur.old_path, cur.new_path = _split_git_header(line[len("diff --git ") :])
+            header = line[len("diff --git ") :]
+            cur = _Builder(prefixes=_prefixes(header))
+            cur.old_path, cur.new_path = _split_git_header(header, *cur.prefixes)
         elif line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
             if cur is None or cur.hunks:  # plain `diff -u`: no git header starts the file
                 flush()
                 cur = _Builder()
-            cur.old_path = _clean_path(line[4:], "a/")
-            cur.new_path = _clean_path(lines[i + 1][4:], "b/")
+            cur.old_path = _clean_path(line[4:], cur.prefixes[0])
+            cur.new_path = _clean_path(lines[i + 1][4:], cur.prefixes[1])
             i += 1
         elif cur is None:
             pass  # preamble (commit message, `git format-patch` headers)
         elif line.startswith("new file mode"):
             cur.status, cur.old_path = "added", None
+            cur.symlink = line.endswith(" 120000")
+        elif line.startswith("index ") and line.endswith(" 120000"):
+            cur.symlink = True
         elif line.startswith("deleted file mode"):
             cur.status, cur.new_path = "deleted", None
         elif line.startswith(("rename from ", "copy from ")):
@@ -171,6 +199,7 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
     new_len = int(m.group(4)) if m.group(4) is not None else 1
     old_left, new_left, new_no = old_len, new_len, new_start
     added: list[int] = []
+    added_text: list[str] = []
     old_lines: list[str] = []
     i += 1
     while old_left > 0 or new_left > 0:
@@ -186,9 +215,10 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
             old_left -= 1
         elif tag == "+":
             added.append(new_no)
+            added_text.append(body[1:])
             new_left, new_no = new_left - 1, new_no + 1
         elif tag != "\\":  # "\ No newline at end of file" carries no line
-            raise DiffParseError(i + 1, f"unexpected line inside hunk: {body[:40]!r}")
+            raise DiffParseError(i + 1, "unexpected line inside hunk")  # not its text: it can hold a secret
         if old_left < 0 or new_left < 0:
             raise DiffParseError(i + 1, "hunk has more lines than its header declares")
         i += 1
@@ -198,5 +228,5 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
         next_file = lines[i].startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")
         if not next_file:
             raise DiffParseError(i + 1, "hunk has more lines than its header declares")
-    cur.hunks.append(Hunk(old_start, old_len, new_start, new_len, tuple(added), tuple(old_lines)))
+    cur.hunks.append(Hunk(old_start, old_len, new_start, new_len, tuple(added), tuple(added_text), tuple(old_lines)))
     return i

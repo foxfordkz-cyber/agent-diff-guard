@@ -9,7 +9,7 @@ from typing import Protocol
 import pytest
 
 from agent_diff_guard.engine import MemorySource, scan
-from agent_diff_guard.models import AuditReport
+from agent_diff_guard.models import AuditReport, Finding
 
 ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = (
@@ -27,14 +27,10 @@ GIT_ENV = {
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-c", "core.autocrlf=false", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=GIT_ENV,
-    ).stdout
+    out = subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "-C", str(repo), *args], check=True, capture_output=True, env=GIT_ENV
+    )
+    return out.stdout.decode()  # text=True would turn a lone carriage return into a line end
 
 
 class Repo:
@@ -63,6 +59,9 @@ class Repo:
         tracked = git(self.root, "ls-files").splitlines()
         return {p: (self.root / p).read_bytes().decode() for p in tracked}
 
+    def files_on_disk(self) -> list[str]:
+        return git(self.root, "ls-files").splitlines()
+
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Repo:
@@ -89,3 +88,7 @@ def scan_change(repo: Repo) -> ScanChange:
 
 def hits(report: AuditReport) -> list[tuple[str, int]]:
     return [(f.rule_id.value, f.location.start_line) for f in report.findings]
+
+
+def only(report: AuditReport, rule: str) -> list[Finding]:
+    return [f for f in report.findings if f.rule_id.value == rule]

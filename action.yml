@@ -33,7 +33,7 @@ inputs:
 
 outputs:
   exit-code:
-    description: "`adg scan` exit code: 0 no finding at or above fail-on, 1 at least one."
+    description: "`adg scan` exit code: 0 no finding at or above fail-on, 1 at least one, or a changed Python file that could not be analysed."
     value: ${{ steps.scan.outputs.exit-code }}
   sarif-file:
     description: Path of the SARIF file.
@@ -79,5 +79,5 @@ runs:
       env:
         FAIL_ON: ${{ inputs.fail-on }}
       run: |
-        echo "::error::agent-diff-guard: at least one finding at or above '$FAIL_ON'."
+        echo "::error::agent-diff-guard: at least one finding at or above '$FAIL_ON', or a changed Python file that could not be analysed. The scan step's log says which."
         exit 1

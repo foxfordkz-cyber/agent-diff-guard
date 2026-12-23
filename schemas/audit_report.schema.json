@@ -49,7 +49,7 @@
     },
     "ParseIssue": {
       "additionalProperties": false,
-      "description": "A changed file that could not be analysed (syntax error, missing post-image).",
+      "description": "A file that could not be analysed, or only in part (syntax error, missing post-image,\nunreadable manifest).",
       "properties": {
         "path": {
           "maxLength": 4096,
@@ -188,6 +188,27 @@
       "title": "SourceSpan",
       "type": "object"
     },
+    "Suppression": {
+      "additionalProperties": false,
+      "description": "A finding silenced by an `# adg: ignore[...]` comment. It does not count towards the gate.",
+      "properties": {
+        "finding": {
+          "$ref": "#/$defs/Finding"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding",
+        "reason"
+      ],
+      "title": "Suppression",
+      "type": "object"
+    },
     "ToolInfo": {
       "additionalProperties": false,
       "properties": {
@@ -206,6 +227,145 @@
         "version"
       ],
       "title": "ToolInfo",
+      "type": "object"
+    },
+    "Verification": {
+      "additionalProperties": false,
+      "description": "Present only when `adg scan --llm` ran. Token counts are what the provider reported.",
+      "properties": {
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "calls": {
+          "minimum": 0,
+          "title": "Calls",
+          "type": "integer"
+        },
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "cost_usd": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost Usd"
+        },
+        "max_tokens": {
+          "minimum": 0,
+          "title": "Max Tokens",
+          "type": "integer"
+        },
+        "max_calls": {
+          "minimum": 0,
+          "title": "Max Calls",
+          "type": "integer"
+        },
+        "max_cost_usd": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Cost Usd"
+        },
+        "stopped": {
+          "items": {
+            "enum": [
+              "max_calls",
+              "token_budget",
+              "cost_budget",
+              "overrun"
+            ],
+            "type": "string"
+          },
+          "title": "Stopped",
+          "type": "array"
+        },
+        "dropped_verdicts": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Dropped Verdicts",
+          "type": "integer"
+        },
+        "records": {
+          "items": {
+            "$ref": "#/$defs/VerificationRecord"
+          },
+          "title": "Records",
+          "type": "array"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "calls",
+        "input_tokens",
+        "output_tokens",
+        "max_tokens",
+        "max_calls"
+      ],
+      "title": "Verification",
+      "type": "object"
+    },
+    "VerificationRecord": {
+      "additionalProperties": false,
+      "description": "What the LLM verifier did with one eligible finding.",
+      "properties": {
+        "fingerprint": {
+          "pattern": "^[0-9a-f]{32}$",
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "confirmed",
+            "rejected",
+            "uncertain",
+            "unverified"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "original_severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "verdict",
+        "original_severity"
+      ],
+      "title": "VerificationRecord",
       "type": "object"
     }
   },
@@ -237,6 +397,13 @@
       "title": "Findings",
       "type": "array"
     },
+    "suppressed": {
+      "items": {
+        "$ref": "#/$defs/Suppression"
+      },
+      "title": "Suppressed",
+      "type": "array"
+    },
     "parse_issues": {
       "items": {
         "$ref": "#/$defs/ParseIssue"
@@ -256,6 +423,17 @@
       ],
       "title": "Gate",
       "type": "string"
+    },
+    "verification": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Verification"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

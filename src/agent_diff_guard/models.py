@@ -101,8 +101,18 @@ class Finding(BaseModel):
         return hashlib.sha256(key.encode()).hexdigest()[:32]
 
 
+class Suppression(BaseModel):
+    """A finding silenced by an `# adg: ignore[...]` comment. It does not count towards the gate."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    finding: Finding
+    reason: Annotated[str, Field(min_length=1, max_length=500)]
+
+
 class ParseIssue(BaseModel):
-    """A changed file that could not be analysed (syntax error, missing post-image)."""
+    """A file that could not be analysed, or only in part (syntax error, missing post-image,
+    unreadable manifest)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -121,10 +131,52 @@ class ToolInfo(BaseModel):
 Gate = Literal["pass", "warn", "fail"]
 
 
-def expected_gate(findings: list[Finding], parse_issues: list[ParseIssue], fail_on: Severity) -> Gate:
-    if any(f.severity.rank >= fail_on.rank for f in findings):
+def not_analysed(parse_issues: list[ParseIssue], files_scanned: list[str]) -> list[str]:
+    """Changed Python files the rules never saw. (An issue with a manifest does not name a .py file.)"""
+    return sorted({p.path for p in parse_issues if p.path.endswith(".py")} - set(files_scanned))
+
+
+def expected_gate(
+    findings: list[Finding], parse_issues: list[ParseIssue], files_scanned: list[str], fail_on: Severity
+) -> Gate:
+    """``fail`` also for a file that was not analysed: otherwise a change could pass by being unreadable."""
+    if any(f.severity.rank >= fail_on.rank for f in findings) or not_analysed(parse_issues, files_scanned):
         return "fail"
     return "warn" if findings or parse_issues else "pass"
+
+
+Outcome = Literal["confirmed", "rejected", "uncertain", "unverified"]
+StopReason = Literal["max_calls", "token_budget", "cost_budget", "overrun"]
+
+
+class VerificationRecord(BaseModel):
+    """What the LLM verifier did with one eligible finding."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    fingerprint: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    verdict: Outcome
+    original_severity: Severity
+    note: Annotated[str, Field(max_length=500)] = ""
+
+
+class Verification(BaseModel):
+    """Present only when `adg scan --llm` ran. Token counts are what the provider reported."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: str
+    model: str
+    calls: Annotated[int, Field(ge=0)]
+    input_tokens: Annotated[int, Field(ge=0)]
+    output_tokens: Annotated[int, Field(ge=0)]
+    cost_usd: Annotated[float, Field(ge=0)] | None = None
+    max_tokens: Annotated[int, Field(ge=0)]
+    max_calls: Annotated[int, Field(ge=0)]
+    max_cost_usd: Annotated[float, Field(ge=0)] | None = None
+    stopped: list[StopReason] = Field(default_factory=list)
+    dropped_verdicts: Annotated[int, Field(ge=0)] = 0
+    records: list[VerificationRecord] = Field(default_factory=list)
 
 
 class AuditReport(BaseModel):
@@ -134,14 +186,16 @@ class AuditReport(BaseModel):
     tool: ToolInfo
     files_scanned: list[RelPath]
     findings: list[Finding]
+    suppressed: list[Suppression] = Field(default_factory=list)
     parse_issues: list[ParseIssue] = Field(default_factory=list)
     fail_on: Severity = Severity.HIGH
     gate: Gate
+    verification: Verification | None = None
 
     @model_validator(mode="after")
     def _gate_consistent(self) -> AuditReport:
         """A report cannot claim ``pass`` while it holds a blocking finding."""
-        expected = expected_gate(self.findings, self.parse_issues, self.fail_on)
+        expected = expected_gate(self.findings, self.parse_issues, self.files_scanned, self.fail_on)
         if self.gate != expected:
             raise ValueError(f"gate={self.gate!r} inconsistent with findings (expected {expected!r})")
         return self

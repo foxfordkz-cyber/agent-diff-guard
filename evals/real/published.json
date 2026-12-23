@@ -1,0 +1,16 @@
+{
+  "source": "evals/real/README.md and README.md as of f623311 (scan of adg commit d290432, labelled by hand)",
+  "counts": {
+    "prs": 20,
+    "py_lines_added": 3060,
+    "findings": 1,
+    "fn_uncertain": 8,
+    "rules_exercised": 2,
+    "rules_known": 12
+  },
+  "ratios": {
+    "precision": {"numerator": 1, "denominator": 1, "value_2dp": 1.0, "ci95_2dp": [0.21, 1.0]},
+    "recall_certain": {"numerator": 1, "denominator": 1, "value_2dp": 1.0, "ci95_2dp": [0.21, 1.0]},
+    "recall_with_uncertain": {"numerator": 1, "denominator": 9, "value_2dp": 0.11, "ci95_2dp": [0.02, 0.44]}
+  }
+}

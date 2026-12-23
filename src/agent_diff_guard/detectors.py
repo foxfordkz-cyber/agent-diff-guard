@@ -13,13 +13,15 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
+from pathlib import PurePosixPath
 from typing import TypeGuard
 
 from agent_diff_guard.frameworks import Function, module_bindings, request_handlers
 from agent_diff_guard.models import RuleId, Severity
-from agent_diff_guard.project import ProjectContext
+from agent_diff_guard.packages import WELL_KNOWN
+from agent_diff_guard.project import BUILD_SCRIPTS, ProjectContext, is_test_code
 from agent_diff_guard.taint import Taint
 
 Located = ast.expr | ast.stmt | ast.ExceptHandler  # nodes that carry line and column info
@@ -32,7 +34,7 @@ class Hit:
     severity: Severity
     confidence: float
     message: str
-    redact: str | None = None  # literal value to hide from snippets (ADG006)
+    secret: ast.Constant | None = None  # a literal no output may show (ADG006)
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,6 @@ class Module:
     aliases: dict[str, str]  # local name -> qualified name, from every import in the file
     constants: frozenset[str]  # module-level UPPER_CASE names bound once to a str literal
     project: ProjectContext
-    siblings: frozenset[str]  # modules importable by bare name from this file's directory
     base: ast.Module | None = None  # the file before the change, when the diff has one (ADG008)
 
     @classmethod
@@ -51,7 +52,6 @@ class Module:
         path: str,
         tree: ast.Module,
         project: ProjectContext,
-        siblings: frozenset[str],
         base: ast.Module | None = None,
     ) -> Module:
         aliases: dict[str, str] = {}
@@ -76,7 +76,7 @@ class Module:
             for t in stmt.targets
             if isinstance(t, ast.Name) and t.id.isupper() and bound[t.id] == 1
         )
-        return cls(path, tree, aliases, constants, project, siblings, base)
+        return cls(path, tree, aliases, constants, project, base)
 
     def qualname(self, expr: ast.expr) -> str | None:
         """`rq.get` -> 'requests.get' given `import requests as rq`. Unimported names stay as-is."""
@@ -210,52 +210,118 @@ def _is_zero(expr: ast.expr) -> bool:
 # --------------------------------------------------------------------------- ADG003
 
 
-def _guarded_imports(tree: ast.Module) -> Iterator[ast.Import | ast.ImportFrom]:
-    """Absolute imports, minus those under `if TYPE_CHECKING:` or in a `try` that handles
-    ImportError (optional dependencies)."""
+OPTIONAL_IMPORT = {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
 
-    def visit(nodes: list[ast.stmt]) -> Iterator[ast.Import | ast.ImportFrom]:
+
+def _is_type_checking(test: ast.expr) -> bool:
+    """`TYPE_CHECKING`, `t.TYPE_CHECKING`, `sys.version_info >= (3, 11) and TYPE_CHECKING`."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        return any(_is_type_checking(v) for v in test.values)
+    return ast.unparse(test).split(".")[-1] == "TYPE_CHECKING"
+
+
+def _tolerates_import_error(m: Module, types: Iterable[ast.expr | None]) -> bool:
+    for t in types:
+        if t is None:  # bare except
+            return True
+        items = t.elts if isinstance(t, ast.Tuple) else [t]
+        if any((m.qualname(e) or "").removeprefix("builtins.") in OPTIONAL_IMPORT for e in items):
+            return True
+    return False
+
+
+def _is_platform_check(test: ast.expr) -> bool:
+    """`sys.platform == "win32"`, `os.name == "nt"`, `platform.system() == ...`: runs on some machines only."""
+    return bool(re.search(r"\b(sys\.platform|os\.name|platform\.system)\b", ast.unparse(test)))
+
+
+def _resolves_all(m: Module, body: list[ast.stmt]) -> bool:
+    """The body imports something, and everything it imports is there."""
+    tops = [a.name for n in body if isinstance(n, ast.Import) for a in n.names]
+    tops += [n.module or "" for n in body if isinstance(n, ast.ImportFrom) and n.level == 0]
+    return bool(tops) and all(m.project.resolves(t.split(".")[0]) for t in tops)
+
+
+def _required_imports(m: Module) -> Iterator[tuple[ast.Import | ast.ImportFrom, bool]]:
+    """(absolute import, whether it runs when the module is imported), minus those under
+    `if TYPE_CHECKING:` and those whose failure the code handles (optional dependencies)."""
+
+    def visit(nodes: list[ast.stmt], eager: bool) -> Iterator[tuple[ast.Import | ast.ImportFrom, bool]]:
         for node in nodes:
             if isinstance(node, ast.Import) or (isinstance(node, ast.ImportFrom) and node.level == 0):
-                yield node
+                yield node, eager
             elif isinstance(node, ast.If):
-                test = ast.unparse(node.test)
-                if test not in ("TYPE_CHECKING", "typing.TYPE_CHECKING"):
-                    yield from visit(node.body)
-                yield from visit(node.orelse)
+                everywhere = eager and not _is_platform_check(node.test)
+                if not _is_type_checking(node.test):
+                    yield from visit(node.body, everywhere)
+                yield from visit(node.orelse, everywhere)
             elif isinstance(node, ast.Try | ast.TryStar):
-                caught = {ast.unparse(h.type) for h in node.handlers if h.type is not None}
-                optional = any(name in text for text in caught for name in ("ImportError", "ModuleNotFoundError"))
-                if not optional:
-                    yield from visit(node.body)
                 for h in node.handlers:
-                    yield from visit(h.body)
-                yield from visit(node.orelse + node.finalbody)
+                    # `try: from urllib.parse import x / except ImportError: from urlparse import x`:
+                    # the fallback is for an interpreter or version where the first import is missing
+                    if not (_tolerates_import_error(m, [h.type]) and _resolves_all(m, node.body)):
+                        yield from visit(h.body, eager)
+                if not _tolerates_import_error(m, [h.type for h in node.handlers]):
+                    yield from visit(node.body, eager)
+                yield from visit(node.orelse + node.finalbody, eager)
             elif isinstance(node, ast.For | ast.AsyncFor | ast.While):
-                yield from visit(node.body + node.orelse)
-            elif isinstance(node, ast.With | ast.AsyncWith | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                yield from visit(node.body)
+                yield from visit(node.body + node.orelse, eager)
+            elif isinstance(node, ast.With | ast.AsyncWith):
+                calls = [i.context_expr for i in node.items if isinstance(i.context_expr, ast.Call)]
+                quiet = [a for c in calls if m.qualname(c.func) == "contextlib.suppress" for a in c.args]
+                if not _tolerates_import_error(m, quiet):
+                    yield from visit(node.body, eager)
+            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                yield from visit(node.body, False)
+            elif isinstance(node, ast.ClassDef):
+                yield from visit(node.body, eager)
+            elif isinstance(node, ast.Match):
+                for case in node.cases:
+                    yield from visit(case.body, eager)
 
-    return visit(tree.body)
+    return visit(m.tree.body, True)
+
+
+def _skipped_when_missing(m: Module) -> set[str]:
+    """`pytest.importorskip("numpy")`: the module is skipped, not broken, without the package."""
+    return {
+        name.split(".")[0]
+        for n in ast.walk(m.tree)
+        if isinstance(n, ast.Call) and m.qualname(n.func) == "pytest.importorskip" and n.args
+        if (name := _str_value(n.args[0])) is not None
+    }
+
+
+def _undeclared(m: Module, top: str, eager: bool) -> tuple[Severity, str]:
+    if m.project.only_locked(top):
+        return Severity.LOW, (
+            f"`{top}` is installed only because another dependency needs it (it is in the lockfile, not in the "
+            "manifest): declare it, or it can disappear with the next upgrade."
+        )
+    if top in WELL_KNOWN:
+        severity = Severity.HIGH if eager else Severity.MEDIUM
+        # what a CI job or a tox environment installs for the tests is often not in a manifest
+        return Severity.LOW if is_test_code(m.path) else severity, (
+            f"`{top}` is a real package, but no manifest above this file declares it: a clean install has it only "
+            "if another dependency happens to bring it. Add it to the dependencies."
+        )
+    return Severity.HIGH, (
+        f"`{top}` is not in the standard library, not a first-party package and not provided by any dependency "
+        "declared in pyproject.toml, requirements*.txt or another manifest (possibly a hallucinated package)."
+    )
 
 
 def unresolvable_import(m: Module) -> Iterator[Hit]:
-    if not m.project.has_manifest:  # no manifest: every third-party import would be a false alarm
+    if not m.project.checkable:  # nothing to compare with: every third-party import would be a false alarm
         return
-    for node in _guarded_imports(m.tree):
+    optional = _skipped_when_missing(m)
+    for node, eager in _required_imports(m):
         modules = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
         for module in modules:
             top = module.split(".")[0]
-            if top and top != "__future__" and top not in m.siblings and not m.project.resolves(top):
-                yield Hit(
-                    RuleId.UNRESOLVABLE_IMPORT,
-                    node,
-                    Severity.HIGH,
-                    0.97,
-                    f"`{top}` is not in the standard library, not a first-party package and not "
-                    "provided by any dependency declared in pyproject.toml or requirements*.txt "
-                    "(possibly a hallucinated package).",
-                )
+            if top and top != "__future__" and top not in optional and not m.project.resolves(top):
+                severity, message = _undeclared(m, top, eager)
+                yield Hit(RuleId.UNRESOLVABLE_IMPORT, node, severity, 0.97, message)
 
 
 # --------------------------------------------------------------------------- ADG004
@@ -270,13 +336,34 @@ SQL_FUNCTIONS = {
 }
 
 
+NUMERIC = {"int", "float", "bool", "len", "builtins.int", "builtins.float", "builtins.bool", "builtins.len"}
+
+
+def _is_number(value: ast.FormattedValue) -> bool:
+    """`{hours:+d}`, `{price:.2f}`: formatting anything but a number this way raises."""
+    spec = value.format_spec
+    text = "".join(v for part in spec.values if (v := _str_value(part))) if isinstance(spec, ast.JoinedStr) else ""
+    return value.conversion == -1 and text[-1:] in tuple("bcdoxXeEfFgG%")
+
+
 def _is_constant(m: Module, expr: ast.expr) -> bool:
+    """Written in the source or numeric: nothing a caller could use to change the query's syntax."""
     if isinstance(expr, ast.Constant):
         return True
+    if isinstance(expr, ast.IfExp):
+        return _is_constant(m, expr.body) and _is_constant(m, expr.orelse)
+    if isinstance(expr, ast.Call):
+        name = m.qualname(expr.func)
+        return name in NUMERIC or (name in ("range", "builtins.range") and all(_is_constant(m, a) for a in expr.args))
+    if isinstance(expr, ast.List | ast.Tuple | ast.Set):
+        return all(_is_constant(m, e) for e in expr.elts)
     if isinstance(expr, ast.Name):
         return expr.id in m.constants
     if isinstance(expr, ast.JoinedStr):
-        return all(_is_constant(m, v.value if isinstance(v, ast.FormattedValue) else v) for v in expr.values)
+        return all(
+            _is_constant(m, v.value) or _is_number(v) if isinstance(v, ast.FormattedValue) else True
+            for v in expr.values
+        )
     if isinstance(expr, ast.BinOp):
         return _is_constant(m, expr.left) and _is_constant(m, expr.right)
     return False
@@ -291,7 +378,8 @@ def _stringish(expr: ast.expr) -> bool:
 def _interpolated(m: Module, expr: ast.expr) -> list[ast.expr]:
     """Non-constant values that `expr` splices into a string; empty if it builds none."""
     if isinstance(expr, ast.JoinedStr):
-        return [v.value for v in expr.values if isinstance(v, ast.FormattedValue) and not _is_constant(m, v.value)]
+        spliced = [v for v in expr.values if isinstance(v, ast.FormattedValue) and not _is_number(v)]
+        return [v.value for v in spliced if not _is_constant(m, v.value)]
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Mod) and _stringish(expr.left):
         right = expr.right.elts if isinstance(expr.right, ast.Tuple) else [expr.right]
         return [e for e in right if not _is_constant(m, e)]
@@ -311,6 +399,121 @@ def _interpolated(m: Module, expr: ast.expr) -> list[ast.expr]:
     return []
 
 
+def _text_before(expr: ast.expr) -> dict[int, str]:
+    """id of each value that `expr` splices into a string -> the text in front of it."""
+    before: dict[int, str] = {}
+    text = ""
+
+    def walk(e: ast.expr) -> None:
+        nonlocal text
+        if isinstance(e, ast.JoinedStr):
+            for v in e.values:
+                walk(v.value if isinstance(v, ast.FormattedValue) else v)
+        elif isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+            walk(e.left)
+            walk(e.right)
+        elif isinstance(e, ast.BinOp) and isinstance(e.op, ast.Mod) and (template := _str_value(e.left)) is not None:
+            values = e.right.elts if isinstance(e.right, ast.Tuple) else [e.right]
+            for part, value in zip(re.split(r"%(?:\(\w+\))?[a-z]", template.replace("%%", "")), values, strict=False):
+                text += part
+                walk(value)
+        elif isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr == "format":
+            named: dict[str, ast.expr] = {str(i): a for i, a in enumerate(e.args)}
+            named |= {k.arg: k.value for k in e.keywords if k.arg}
+            fields = re.split(r"\{(\w*)[^{}]*\}", _str_value(e.func.value) or "")
+            for i, (part, field) in enumerate(zip(fields[::2], fields[1::2], strict=False)):
+                text += part
+                if (used := named.get(field or str(i))) is not None:
+                    walk(used)
+        elif (literal := _str_value(e)) is not None:
+            text += literal
+        else:
+            before.setdefault(id(e), text)
+            text += "?"
+
+    walk(expr)
+    return before
+
+
+# After these comes a name, and no driver binds a name.
+SQL_NAME = re.compile(
+    r"(?i)\b(select|from|into|update|table|join|exists|index|database|schema|pragma|view|truncate|describe|only"
+    r"|user|role|references|savepoint|release|rollback\s+to|(?:order|group)\s+by)"
+    r"""\s+["`\[]?(?:[\w?]+["`\]]?\.["`\[]?)?$"""
+)
+
+
+SQL_WORD = re.compile(
+    r"(?i)\b(select|insert|update|delete|replace|merge|create|drop|alter|truncate|grant|revoke|with|from|into|values"
+    r"|where|join|set|call|exec|execute|pragma|attach|detach|copy|show|describe|explain|analyze|vacuum|reindex|use|lock"
+    r"|begin|commit|rollback|savepoint|release|order|group|limit|union|having|and|or|table|database|declare|load)\b"
+)
+
+
+def _looks_like_sql(query: ast.expr) -> bool:
+    """False for `runner.execute(f"install {name}")`: there is text, and none of it is SQL."""
+    text = " ".join(str(n.value) for n in ast.walk(query) if _is_str(n))
+    return not re.search(r"[A-Za-z]", text) or bool(SQL_WORD.search(text))
+
+
+def _sql_hit(scope: ast.AST, call: ast.Call, query: ast.expr, values: list[ast.expr]) -> Hit:
+    shown = ", ".join(f"`{ast.unparse(v)}`" for v in values[:3])
+    before = _text_before(query)
+    if not all(SQL_NAME.search(before.get(id(v), "")) for v in values):
+        message = f"SQL built from non-constant {shown}: pass values as bound parameters (origin not traced)."
+        return Hit(RuleId.SQL_INJECTION, call, Severity.HIGH, 0.6, message)
+    # `self.table`, `TABLE`: usually the program's own setting rather than what a caller sent
+    params = {a.arg for a in ast.walk(scope) if isinstance(a, ast.arg)}
+    setting = all(
+        isinstance(v, ast.Attribute) or (isinstance(v, ast.Name) and v.id.isupper() and v.id not in params)
+        for v in values
+    )
+    message = (
+        f"SQL with a table or other name taken from {shown}: a name cannot be a bound parameter, so check it "
+        "against a fixed list (origin not traced)."
+    )
+    return Hit(RuleId.SQL_INJECTION, call, Severity.MEDIUM if setting else Severity.HIGH, 0.6, message)
+
+
+def _with_local_constants(m: Module, fn: Function) -> Module:
+    """`m` with the names of `fn` that only ever hold constants added to its constants, and names
+    that `fn` rebinds to something else removed."""
+    bound: dict[str, list[ast.expr | None]] = {}  # None: bound in a way that is not followed
+    a = fn.args
+    for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]:
+        if arg is not None:
+            bound[arg.arg] = [None]
+    for n in _nodes(fn.body):
+        pairs: list[tuple[ast.expr, ast.expr | None]] = []
+        if isinstance(n, ast.Assign):
+            pairs = [(t, n.value) for t in n.targets]
+        elif isinstance(n, ast.AnnAssign | ast.AugAssign | ast.NamedExpr) and n.value is not None:
+            pairs = [(n.target, n.value)]
+        elif isinstance(n, ast.For):
+            pairs = [(n.target, n.iter if isinstance(n.iter, ast.List | ast.Tuple | ast.Set | ast.Call) else None)]
+        elif isinstance(n, ast.AsyncFor | ast.comprehension):
+            pairs = [(n.target, None)]
+        elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+            pairs = [(n.optional_vars, None)]
+        elif isinstance(n, ast.Global | ast.Nonlocal):
+            bound.update((name, [None]) for name in n.names)
+        for target, value in pairs:
+            if isinstance(target, ast.Name):
+                bound.setdefault(target.id, []).append(value)
+            else:  # unpacking
+                for name in _names(target):
+                    bound.setdefault(name, []).append(None)
+    constant = set(bound)
+    while True:  # start from "all constant" and drop names until nothing changes
+        scoped = replace(m, constants=(m.constants - bound.keys()) | constant)
+        dropped = {
+            name for name in constant if any(value is None or not _is_constant(scoped, value) for value in bound[name])
+        }
+        if not dropped:
+            return scoped
+        constant -= dropped
+
+
 def _last_assignment(fn: ast.AST, name: str, before: int) -> ast.expr | None:
     """Value of the textually last `name = ...` in `fn` above line `before` (no branch analysis)."""
     best: ast.Assign | None = None
@@ -325,13 +528,16 @@ def _last_assignment(fn: ast.AST, name: str, before: int) -> ast.expr | None:
     return best.value if best else None
 
 
+def _scopes(m: Module) -> list[ast.AST]:
+    """The module, then its functions, outer before inner."""
+    return [m.tree, *(n for n in ast.walk(m.tree) if isinstance(n, Function))]
+
+
 def sql_injection(m: Module) -> Iterator[Hit]:
-    scopes: list[ast.AST] = [
-        m.tree,
-        *(n for n in ast.walk(m.tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)),
-    ]
     seen: set[int] = set()
-    for scope in reversed(scopes):  # innermost function first, so a local assignment wins
+    literals_only = replace(m, constants=frozenset())
+    for scope in reversed(_scopes(m)):  # innermost function first, so a local assignment wins
+        scoped: Module | None = None
         for call in ast.walk(scope):
             if id(call) in seen or not isinstance(call, ast.Call) or not call.args:
                 continue
@@ -342,17 +548,13 @@ def sql_injection(m: Module) -> Iterator[Hit]:
             query = call.args[0]
             if isinstance(query, ast.Name) and scope is not m.tree:
                 query = _last_assignment(scope, query.id, call.lineno) or query
-            values = _interpolated(m, query)
+            if not _interpolated(literals_only, query) or (sink and not _looks_like_sql(query)):
+                continue
+            if scoped is None:
+                scoped = _with_local_constants(m, scope) if isinstance(scope, Function) else m
+            values = _interpolated(scoped, query)
             if values:
-                shown = ", ".join(f"`{ast.unparse(v)}`" for v in values[:3])
-                yield Hit(
-                    RuleId.SQL_INJECTION,
-                    call,
-                    Severity.HIGH,
-                    0.6,
-                    f"SQL built from non-constant {shown}: pass values as bound parameters "
-                    "(origin not traced in this version).",
-                )
+                yield _sql_hit(scope, call, query, values)
 
 
 # --------------------------------------------------------------------------- ADG005
@@ -564,12 +766,24 @@ def ssrf_unvalidated_url(m: Module) -> Iterator[Hit]:
 SECRET_NAME = re.compile(r"(?i)(secret|token|api[_-]?key|passw(or)?d|private[_-]?key|access[_-]?key|client[_-]?secret)")
 NOT_SECRET_NAME = re.compile(
     r"(?i)(_url|_path|_file|_name|_header|_field)$|sha\d*|md5|digest|checksum|hash|etag|fingerprint"
+    r"|(page|continuation|next|sync)_?token$"  # pagination cursors
+    r"|secret_?arn$"  # where the secret is kept
 )
 PLACEHOLDER = re.compile(r"(?i)example|changeme|dummy|placeholder|your|xxx|[<{$]")
-VENDOR = re.compile(
-    r"AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|xox[bpa]-[A-Za-z0-9-]{10,}"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+# Values that say they are not real. Only for values found by their name: a vendor's key has a fixed shape.
+MADE_UP = re.compile(
+    r"(?i)fake|dummy|sample|wrong|invalid|foo-?bar|not[-_ ](a[-_ ])?(real|secret|valid)|(must|should)[-_]not"
+    r"|(?<![a-z])(demo|mock|test|tests|testing)(?![a-z])"
 )
+PUBLIC = re.compile(r"phc_|pk_(live|test)_")  # PostHog project and Stripe publishable keys: made to be shipped
+VENDOR = re.compile(
+    r"AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|glpat-[A-Za-z0-9_-]{20,}"
+    r"|xox[abpr]-[A-Za-z0-9-]{10,}|sk-ant-[a-z0-9]+-[A-Za-z0-9_-]{32,}|sk-proj-[A-Za-z0-9_-]{32,}"
+    r"|[sr]k_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{34}|npm_[A-Za-z0-9]{36}"
+)
+# The header alone is what code that parses or validates keys looks for; a leaked key has a body.
+PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\n|\s)*[^-]{40,}")
+_WORD = re.compile(r"[a-z]+\d{0,2}|[A-Z]+\d{0,2}|(?:[A-Z][a-z]+)+\d{0,2}|[a-z]+(?:[A-Z][a-z]+)+\d{0,2}|\d{1,2}")
 
 
 def entropy(value: str) -> float:
@@ -578,16 +792,53 @@ def entropy(value: str) -> float:
     return -sum(c / len(value) * math.log2(c / len(value)) for c in counts.values())
 
 
-def _secret_value(name: str, value: str) -> bool:
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _is_words(value: str) -> bool:
+    parts = [part for part in re.split(r"[^A-Za-z0-9]+", value) if part]
+    return all(_WORD.fullmatch(part) or re.fullmatch(r"\d{1,4}", part) for part in parts)
+
+
+def _is_label(name: str, value: str) -> bool:
+    """`INPUT_TOKENS = "gen_ai.usage.input_tokens"`, `TokenMissing = "CSRF token missing."`: text
+    about a credential rather than a credential. A key or token is one run of random characters; a
+    label is words, or the name again. A password or a signing secret can be words
+    (`SECRET_KEY = "super-secret-key-change-in-production"`), so for those only an environment
+    variable name, a dotted path or text that itself says "password" is a label."""
+    n, v = _letters(name), _letters(value)
+    if any(c.isspace() for c in value) or v in n or (n in v and 2 * len(n) >= len(v)):
+        return True
+    if not _is_words(value):
+        return False
+    if re.fullmatch(r"[A-Z0-9_]+|\w+(\.\w+)+|(?i:.+(api|access)[-_]key)", value) or "passw" in value.lower():
+        return True
+    return not re.search(r"(?i)passw|secret", name)
+
+
+def secret_value(name: str, value: str) -> bool:
     return (
         bool(SECRET_NAME.search(name))
         and not NOT_SECRET_NAME.search(name)
         and len(value) >= 16
         and entropy(value) >= 3.5
         and not PLACEHOLDER.search(value)
+        and not MADE_UP.search(value)
         and "://" not in value
+        and not PUBLIC.match(value)
         and not value.startswith(("/", "./", "../", "~/"))
+        and not _is_label(name, value)
     )
+
+
+def _vendor_secret(value: str) -> bool:
+    return bool(PRIVATE_KEY.search(value)) or _vendor_key(value)
+
+
+def _vendor_key(value: str) -> bool:
+    # documentation keys (AKIAIOSFODNN7EXAMPLE) and fillers (ghp_aaaa...) have the shape but are not keys
+    return any(not PLACEHOLDER.search(k[0]) and entropy(k[0]) >= 3.0 for k in VENDOR.finditer(value))
 
 
 def _named_literals(m: Module) -> Iterator[tuple[str, ast.Constant]]:
@@ -615,29 +866,35 @@ def _named_literals(m: Module) -> Iterator[tuple[str, ast.Constant]]:
 
 
 def hardcoded_secret(m: Module) -> Iterator[Hit]:
+    """In tests nearly every such value is made up: words are not reported there, and only a vendor's key
+    stops the merge."""
+    in_tests = is_test_code(m.path)
+    milder = Severity.MEDIUM if in_tests else Severity.CRITICAL
     reported: set[int] = set()
     for name, lit in _named_literals(m):
-        if isinstance(lit.value, str) and _secret_value(name, lit.value) and id(lit) not in reported:
+        if isinstance(lit.value, str) and secret_value(name, lit.value) and id(lit) not in reported:
+            if in_tests and _is_words(lit.value):
+                continue
             reported.add(id(lit))
-            yield _secret_hit(lit, f"`{name}`")
+            yield _secret_hit(lit, f"`{name}`", Severity.CRITICAL if _vendor_key(lit.value) else milder)
     for node in ast.walk(m.tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in reported:
-            if not VENDOR.search(node.value):
+            if not _vendor_secret(node.value):
                 continue
             reported.add(id(node))
-            yield _secret_hit(node, "a string literal")
+            yield _secret_hit(node, "a string literal", Severity.CRITICAL if _vendor_key(node.value) else milder)
 
 
-def _secret_hit(lit: ast.Constant, where: str) -> Hit:
+def _secret_hit(lit: ast.Constant, where: str, severity: Severity) -> Hit:
     value = str(lit.value)
     return Hit(
         RuleId.HARDCODED_SECRET,
         lit,
-        Severity.CRITICAL,
+        severity,
         0.9,
         f"Hard-coded credential in {where} ({value[:4]}... len={len(value)}): load it from the "
         "environment or a secret store, and rotate it.",
-        redact=value,
+        secret=lit,
     )
 
 
@@ -771,6 +1028,10 @@ def _is_batched(call: ast.expr, dependent: set[str]) -> bool:
     return False
 
 
+# `obj.type_set.isdisjoint(x)`: a Python set, not a related manager
+SET_ONLY = {"isdisjoint", "issubset", "issuperset", "discard", "pop", "copy", "symmetric_difference"}
+
+
 def _query_calls(nodes: list[ast.AST], models: set[str], sessions: set[str]) -> Iterator[ast.expr]:
     """Outermost calls of each method chain that runs a query: a Django terminal method on
     `Model.objects...`, a related manager `obj.<name>_set...`, or a SQLAlchemy session method."""
@@ -786,7 +1047,7 @@ def _query_calls(nodes: list[ast.AST], models: set[str], sessions: set[str]) -> 
         if not isinstance(root, ast.Name) or not attrs:
             continue
         django = root.id in models and attrs[0] == "objects" and attrs[-1] in DJANGO_TERMINAL
-        related = len(attrs) > 1 and attrs[0].endswith("_set")
+        related = len(attrs) > 1 and attrs[0].endswith("_set") and attrs[1] not in SET_ONLY
         if django or related or (root.id in sessions and attrs[0] in SA_EXECUTE):
             yield n
 
@@ -1174,8 +1435,12 @@ def _mutates_or_returns(nodes: list[ast.AST], name: str) -> bool:
 
 
 def _mutable_defaults(m: Module) -> Iterator[Hit]:
+    # FastAPI copies the default of a route or dependency parameter for every request
+    copied: set[int] = set()
+    if any(q.startswith("fastapi") for q in m.aliases.values()):
+        copied = {id(fn) for fn in request_handlers(m)}
     for fn in ast.walk(m.tree):
-        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or id(fn) in copied or _declares(m, fn):
             continue
         nodes = list(_nodes(fn.body))
         for name, default in _defaults(fn):
@@ -1259,11 +1524,29 @@ SAFE_LOADERS = {"yaml.SafeLoader", "yaml.CSafeLoader", "yaml.BaseLoader"}
 UNSAFE_FLAG = {"torch.load": ("weights_only", False), "numpy.load": ("allow_pickle", True)}
 
 
+DUMPS = {f"{lib}.dumps" for lib in ("pickle", "_pickle", "cPickle", "dill", "cloudpickle", "marshal")}
+
+
+def _is_safe_loader(m: Module, loader: ast.expr) -> bool:
+    """yaml.SafeLoader, or a class of this file that is built on it."""
+    name = m.qualname(loader)
+    return name in SAFE_LOADERS or any(
+        isinstance(c, ast.ClassDef) and c.name == name and any(_is_safe_loader(m, b) for b in c.bases)
+        for c in m.tree.body
+    )
+
+
 def _unsafe_reason(m: Module, call: ast.Call, name: str) -> str | None:
+    data = call.args[0] if call.args else None
+    if isinstance(data, ast.Call) and m.qualname(data.func) in DUMPS | {"jsonpickle.encode"}:
+        return None  # `pickle.loads(pickle.dumps(x))`: a copy or a round-trip test of the program's own object
     if name in ALWAYS_UNSAFE:
+        if name.startswith("marshal."):
+            return f"`{name}` is not safe on data from outside: crafted input can crash the interpreter"
         return f"`{name}` can execute code embedded in the data"
     if name in ("eval", "exec", "builtins.eval", "builtins.exec"):
-        if call.args and not isinstance(call.args[0], ast.Constant):
+        own_file = name.endswith("exec") and PurePosixPath(m.path).name in BUILD_SCRIPTS  # reads __version__
+        if call.args and not own_file and not _is_constant(m, call.args[0]):
             return f"`{name}` on a non-literal runs arbitrary code (restricting `__builtins__` does not sandbox it)"
         return None
     if name in ("yaml.load", "yaml.load_all"):
@@ -1273,7 +1556,7 @@ def _unsafe_reason(m: Module, call: ast.Call, name: str) -> str | None:
                 f"`{name}` without `Loader=yaml.SafeLoader`: PyYAML < 6 falls back to a non-safe loader "
                 "and PyYAML 6+ raises TypeError"
             )
-        if m.qualname(loader) not in SAFE_LOADERS:
+        if not _is_safe_loader(m, loader):
             return f"`{name}` with `{ast.unparse(loader)}` can construct arbitrary Python objects; use `yaml.safe_load`"
         return None
     if name in UNSAFE_FLAG:
@@ -1284,12 +1567,31 @@ def _unsafe_reason(m: Module, call: ast.Call, name: str) -> str | None:
     return None
 
 
+def _unsafe_severity(m: Module, call: ast.Call, name: str) -> Severity:
+    if name in ("yaml.load", "yaml.load_all"):
+        loader = _kwarg(call, "Loader") or (call.args[1] if len(call.args) > 1 else None)
+        root = _chain(loader)[0] if loader is not None else None
+        if isinstance(root, ast.Name) and m.aliases.get(root.id, "yaml").split(".")[0] != "yaml":
+            return Severity.MEDIUM  # the project's own loader, from another file: it may be a safe one
+    return Severity.HIGH
+
+
 def unsafe_deserialization(m: Module) -> Iterator[Hit]:
-    for call in ast.walk(m.tree):
-        if isinstance(call, ast.Call) and (name := m.qualname(call.func)):
-            reason = _unsafe_reason(m, call, name)
-            if reason:
-                yield Hit(RuleId.UNSAFE_DESERIALIZATION, call, Severity.HIGH, 0.9, reason + ".")
+    seen: set[int] = set()
+    for scope in reversed(_scopes(m)):
+        scoped = _with_local_constants(m, scope) if isinstance(scope, Function) else m
+        for call in ast.walk(scope):
+            if id(call) in seen or not isinstance(call, ast.Call):
+                continue
+            seen.add(id(call))
+            root, attributes = _chain(call.func)
+            if attributes and not (isinstance(root, ast.Name) and root.id in m.aliases):
+                continue  # `yaml = YAML(typ="safe")`: an object of that name, not the module
+            name = m.qualname(call.func)
+            if is_test_code(m.path) and name not in ("yaml.load", "yaml.load_all"):
+                continue  # a test evaluates and unpickles what it wrote itself
+            if name and (reason := _unsafe_reason(scoped, call, name)):
+                yield Hit(RuleId.UNSAFE_DESERIALIZATION, call, _unsafe_severity(scoped, call, name), 0.9, reason + ".")
 
 
 # --------------------------------------------------------------------------- ADG011
@@ -1306,9 +1608,20 @@ NONE_COMPATIBLE = {
     "typing_extensions.Never",
     "typing_extensions.NoReturn",
 }
-DECLARATION_DECORATORS = {"typing.overload", "typing_extensions.overload", "abc.abstractmethod"}
+DECLARATION_DECORATORS = {"overload", "abstractmethod"}  # from typing, abc or a compatibility module
 ABSTRACT_BASES = {"abc.ABC", "typing.Protocol", "typing_extensions.Protocol"}
 PAIRED_ACCESSORS = {"setter", "getter", "deleter", "register"}  # property parts, singledispatch
+
+
+def _type_only(tree: ast.AST) -> set[int]:
+    """ids of the nodes under `if TYPE_CHECKING:`: declarations for the type checker, never run."""
+    return {
+        id(n)
+        for branch in ast.walk(tree)
+        if isinstance(branch, ast.If) and _is_type_checking(branch.test)
+        for s in branch.body
+        for n in ast.walk(s)
+    }
 
 
 def _statement_lists(tree: ast.AST) -> Iterator[list[ast.stmt]]:
@@ -1322,6 +1635,10 @@ def _statement_lists(tree: ast.AST) -> Iterator[list[ast.stmt]]:
 def _without_docstring(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
     first = fn.body[0]
     return fn.body[1:] if isinstance(first, ast.Expr) and _is_str(first.value) else fn.body
+
+
+# "TODO", "not implemented yet"... as opposed to a message that says why the call is not supported
+UNFINISHED = re.compile(r"to-?do|fixme|implement|placeholder|stub|later|\byet\b|coming soon|\bwip\b", re.IGNORECASE)
 
 
 def _raises_not_implemented(s: ast.stmt) -> bool:
@@ -1339,6 +1656,17 @@ def _is_empty(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     )
 
 
+def _only_raises_not_implemented(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    body = _without_docstring(fn)
+    return len(body) == 1 and _raises_not_implemented(body[0])
+
+
+def _explains_itself(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """`raise NotImplementedError("INSERT cannot have a WHERE clause")`: refused on purpose."""
+    said = [n.value for n in ast.walk(_without_docstring(fn)[0]) if _is_str(n)]
+    return bool(said) and not any(UNFINISHED.search(str(text)) for text in said)
+
+
 def _is_stub(fn: Definition) -> bool:
     """Empty, or only `raise NotImplementedError` / `return <constant>` after an optional docstring."""
     if isinstance(fn, ast.ClassDef):
@@ -1351,13 +1679,16 @@ def _is_stub(fn: Definition) -> bool:
 
 
 def _declares(m: Module, fn: Definition) -> bool:
-    """@overload, @abstractmethod, or a property/singledispatch accessor: not a real redefinition."""
+    """@overload, @abstractmethod, a property/singledispatch accessor, or a decorator that extends the
+    earlier definition (`@total.expression` on a second `def total`): not a real redefinition."""
     for d in fn.decorator_list:
         target = d.func if isinstance(d, ast.Call) else d
-        if m.qualname(target) in DECLARATION_DECORATORS or (
-            isinstance(target, ast.Attribute) and target.attr in PAIRED_ACCESSORS
-        ):
+        if (m.qualname(target) or "").split(".")[-1] in DECLARATION_DECORATORS:
             return True
+        if isinstance(target, ast.Attribute):
+            root, _ = _chain(target)
+            if target.attr in PAIRED_ACCESSORS or _is_name(root, fn.name):
+                return True
     return False
 
 
@@ -1380,15 +1711,33 @@ def _returns_value(m: Module, annotation: ast.expr | None) -> bool:
     return m.qualname(annotation) not in NONE_COMPATIBLE
 
 
+# Decorators that give back (a wrapper of) the function and keep no reference to it.
+PLAIN_DECORATORS = re.compile(
+    r"(builtins\.)?(staticmethod|classmethod|property)|functools\..+|contextlib\..+|(typing|typing_extensions)\..+"
+    r"|abc\..+|dataclasses\..+|pytest\.(mark\..+|fixture)|(unittest\.)?mock\.patch.*|warnings\.deprecated"
+)
+
+
+def _is_registered(m: Module, fn: Definition) -> bool:
+    """`@app.route("/")`, `@mcp.tool(version="1")`: the decorator keeps the function, so binding its name
+    again loses nothing. Not in Flask, which refuses two views of one name."""
+    if any(q == "flask" or q.startswith("flask.") for q in m.aliases.values()):
+        return False
+    names = (m.qualname(d.func if isinstance(d, ast.Call) else d) for d in fn.decorator_list)
+    return any(not PLAIN_DECORATORS.fullmatch(name or "") for name in names)
+
+
 def _shadowing(m: Module, stmts: list[ast.stmt]) -> Iterator[Hit]:
-    first: dict[str, Definition] = {}
-    for s in stmts:
-        if not isinstance(s, Definition):
+    first: dict[str, tuple[int, Definition]] = {}
+    for i, s in enumerate(stmts):
+        if not isinstance(s, Definition) or s.name == "_":  # `_`: only its decorator matters
             continue
-        earlier = first.get(s.name)
-        first[s.name] = s
-        if earlier is None or _declares(m, s) or _declares(m, earlier):
+        at, earlier = first.get(s.name, (i, None))
+        first[s.name] = (i, s)
+        if earlier is None or _declares(m, s) or _declares(m, earlier) or _is_registered(m, earlier):
             continue
+        if any(s.name in _names(between) for between in stmts[at + 1 : i]):
+            continue  # the first one is used before the name is bound again
         stub_over_real = _is_stub(s) and not _is_stub(earlier)
         yield Hit(
             RuleId.DEAD_OR_SHADOWED_CODE,
@@ -1401,13 +1750,23 @@ def _shadowing(m: Module, stmts: list[ast.stmt]) -> Iterator[Hit]:
         )
 
 
-def _class_methods(classes: dict[str, ast.ClassDef], name: str, seen: frozenset[str] = frozenset()) -> set[str]:
-    """Methods of a module class and of its bases that are classes in the same module."""
+def _is_owed(m: Module, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A method a subclass must keep working: it has a real body, or it is abstract and the subclass
+    is where the body belongs. A base that itself only raises or is empty promises nothing."""
+    if any(m.qualname(d) == "abc.abstractmethod" for d in fn.decorator_list):
+        return True
+    return not (_is_empty(fn) or _only_raises_not_implemented(fn))
+
+
+def _owed_methods(
+    m: Module, classes: dict[str, ast.ClassDef], name: str, seen: frozenset[str] = frozenset()
+) -> set[str]:
+    """Those methods of a module class and of its bases that are classes in the same module."""
     cls = classes[name]
-    methods = {s.name for s in cls.body if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef)}
+    methods = {s.name for s in cls.body if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef) and _is_owed(m, s)}
     for b in cls.bases:
         if isinstance(b, ast.Name) and b.id in classes and b.id not in seen:
-            methods |= _class_methods(classes, b.id, seen | {name})
+            methods |= _owed_methods(m, classes, b.id, seen | {name})
     return methods
 
 
@@ -1418,26 +1777,34 @@ def _abstract_class(m: Module, cls: ast.ClassDef) -> bool:
 
 def _stubs(m: Module) -> Iterator[Hit]:
     """Concrete functions that cannot work: an empty body under a return annotation that excludes
-    None, or `raise NotImplementedError` overriding a method of a base class in this module."""
+    None, or `raise NotImplementedError` overriding a working or abstract method of a base class in this module."""
+    type_only = _type_only(m.tree)
     classes = {c.name: c for c in m.tree.body if isinstance(c, ast.ClassDef)}
     owners: dict[int, ast.ClassDef] = {
         id(s): c for c in ast.walk(m.tree) if isinstance(c, ast.ClassDef) for s in c.body
     }
+    overridden: dict[str, set[str]] = {}  # base class -> methods its direct subclasses define here
+    for c in classes.values():
+        for b in c.bases:
+            if isinstance(b, ast.Name):
+                overridden.setdefault(b.id, set()).update(s.name for s in c.body if isinstance(s, Function))
     for fn in ast.walk(m.tree):
-        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or _declares(m, fn):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) or _declares(m, fn) or id(fn) in type_only:
             continue
         owner = owners.get(id(fn))
         if owner is not None and _abstract_class(m, owner):
             continue
         if fn.returns is not None and _is_empty(fn) and _returns_value(m, fn.returns):
+            if is_test_code(m.path) or (owner is not None and fn.name in overridden.get(owner.name, ())):
+                continue  # a sample for the framework under test, or a mixin that declares what its user provides
             reason = f"is annotated `-> {ast.unparse(fn.returns)}` but its body is empty, so it returns None"
-        elif _is_stub(fn) and owner is not None and owner.name in classes:
+        elif _only_raises_not_implemented(fn) and owner is not None and owner.name in classes:
             inherited = set().union(
-                *(_class_methods(classes, b.id) for b in owner.bases if isinstance(b, ast.Name) and b.id in classes)
+                *(_owed_methods(m, classes, b.id) for b in owner.bases if isinstance(b, ast.Name) and b.id in classes)
             )
-            if fn.name not in inherited:
+            if fn.name not in inherited or _explains_itself(fn):
                 continue
-            reason = "overrides a base-class method with a stub, so every call on this class fails"
+            reason = "overrides a base-class method with `NotImplementedError`, so every call fails"
         else:
             continue
         yield Hit(
@@ -1455,15 +1822,25 @@ def _ends_block(m: Module, s: ast.stmt) -> bool:
     return isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and m.qualname(s.value.func) in EXITS
 
 
+def _inert(s: ast.stmt) -> bool:
+    """`return` or `if False:` before a `yield` makes a generator; a string, `...` or `pass` is a
+    leftover note. Neither is lost code."""
+    return isinstance(s, ast.Pass) or (
+        isinstance(s, ast.Expr) and isinstance(s.value, ast.Yield | ast.YieldFrom | ast.Constant)
+    )
+
+
 def _unreachable(m: Module, stmts: list[ast.stmt]) -> Iterator[Hit]:
     for before, s in pairwise(stmts):
         if not _ends_block(m, before):
             continue
-        if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Yield | ast.YieldFrom)):  # `return; yield`
+        if not _inert(s):
             yield _dead_hit(s, f"the `{ast.unparse(before).splitlines()[0][:60]}` above always leaves this block")
         break
     for s in stmts:
-        if isinstance(s, ast.If | ast.While) and isinstance(s.test, ast.Constant) and not s.test.value:
+        if not isinstance(s, ast.If | ast.While) or not isinstance(s.test, ast.Constant):
+            continue
+        if not s.test.value and not _inert(s.body[0]):
             yield _dead_hit(s.body[0], f"`{ast.unparse(s.test)}` is always false")
 
 
@@ -1553,12 +1930,12 @@ def prompt_injection_sink(m: Module) -> Iterator[Hit]:
 
 
 DETECTORS: tuple[Callable[[Module], Iterator[Hit]], ...] = (
+    hardcoded_secret,  # first: the engine blanks the literals it finds before the other rules quote any code
     silent_exception,
     blocking_io_in_async,
     unresolvable_import,
     sql_injection,
     ssrf_unvalidated_url,
-    hardcoded_secret,
     orm_query_in_loop,
     unbounded_external_call,
     mutable_shared_state,

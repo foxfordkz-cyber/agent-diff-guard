@@ -10,7 +10,7 @@ from conftest import ROOT, Repo, ScanChange
 from pydantic import ValidationError
 
 from agent_diff_guard.engine import MemorySource, scan
-from agent_diff_guard.models import AuditReport, Finding, RuleId, Severity, SourceSpan, ToolInfo
+from agent_diff_guard.models import AuditReport, Finding, Gate, ParseIssue, RuleId, Severity, SourceSpan, ToolInfo
 from agent_diff_guard.sarif import to_sarif
 
 
@@ -18,6 +18,20 @@ from agent_diff_guard.sarif import to_sarif
 def test_paths_must_be_repo_relative_posix(path: str) -> None:
     with pytest.raises(ValidationError):
         SourceSpan(path=path, start_line=1, end_line=1)
+
+
+def test_gate_cannot_claim_less_than_fail_for_an_unread_python_file() -> None:
+    def report(path: str, scanned: list[str], gate: Gate) -> AuditReport:
+        issue = ParseIssue(path=path, message="m")
+        return AuditReport(
+            tool=ToolInfo(version="0"), files_scanned=scanned, findings=[], parse_issues=[issue], gate=gate
+        )
+
+    report("a.py", [], "fail")
+    report("a.py", ["a.py"], "warn")  # analysed in part
+    report("pyproject.toml", [], "warn")
+    with pytest.raises(ValidationError, match="inconsistent"):
+        report("a.py", [], "warn")
 
 
 def test_gate_cannot_claim_pass_with_a_blocking_finding() -> None:
