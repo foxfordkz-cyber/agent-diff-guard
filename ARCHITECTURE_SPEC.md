@@ -15,14 +15,15 @@ hunks that those rules flag as high-risk and uncertain. Everything it reports is
 Every code block in sections 5 to 7 was executed while writing this document (see Appendix A for
 what was checked and how).
 
-> **Implementation status (pass 2, 2026-12-17).** This document is the target design. What is
+> **Implementation status (0.2.0, 2026-12-23).** This document is the target design. What is
 > built today is a subset; when the two differ, the code and the README describe what runs.
 >
 > - Built: diff parsing, CPython `ast` analysis, all twelve rules (ADG001–ADG012), an
 >   intra-procedural taint pass used by ADG005 and ADG012, JSON (`AuditReport`) and SARIF 2.1.0
->   output, `adg scan` and `adg eval`.
-> - The models in `src/agent_diff_guard/models.py` are a trimmed version of section 5 (no LLM
->   verification, data-flow, fix or cost fields yet), and `sarif.py` a trimmed section 6.
+>   output, `adg scan` and `adg eval`, the GitHub Action, the MCP server (section 7) and the budgeted LLM
+>   verifier (section 8; the module docstring of `verify.py` lists where it differs).
+> - The models in `src/agent_diff_guard/models.py` are a trimmed version of section 5 (no
+>   data-flow or fix fields; verification has its own block), and `sarif.py` a trimmed section 6.
 > - Rule logic is narrower than sections 3.x in places: ADG004/ADG010 do not use the taint pass
 >   yet ("origin not traced", severity high), no call graph for ADG002, no PyPI lookup for ADG003,
 >   no LLM SDK client check in ADG008, no `ipaddress` sanitizer or configured validators in ADG005,

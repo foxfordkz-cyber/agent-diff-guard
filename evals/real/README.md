@@ -1,8 +1,8 @@
 # Real-world evaluation: 20 public PRs written by AI coding agents
 
-This is the only evaluation of agent-diff-guard on code nobody wrote for it. The synthetic set in
-[`evals/`](../) is a regression suite; the numbers below are the ones the top-level README calls
-accuracy.
+This is the only evaluation of agent-diff-guard on code written by agents. The synthetic set in
+[`evals/`](../) is a regression suite, and [`evals/corpus/`](../corpus/README.md) measures precision on
+published packages.
 
 **Result, in one line:** on 20 real agent PRs (3,060 added Python lines) adg reported 1 finding,
 and it matched its rule. The hand review found no other occurrence of a documented rule pattern
@@ -12,8 +12,8 @@ show how wide the uncertainty is.
 ## Numbers
 
 Scan of commit `d290432` (PR #4, `feat/pass2-rules`) on Python 3.13.18. Re-run the scan (network) with
-`python evals/real/run.py --cache <dir>`. The rules have changed since then and the scan has not been
-repeated, so these numbers do not describe the current code.
+`python evals/real/run.py --cache <dir>`. The rules have changed since then, so these numbers do not
+describe the current code; see [the scan with 0.2.0](#scan-with-020).
 
 | | Count | Value | 95% Wilson interval |
 |---|---|---|---|
@@ -37,6 +37,21 @@ repeated, so these numbers do not describe the current code.
   hallucinated imports ADG003 is for. They are counted only in the second recall line.
 - **Rules never exercised.** No PR contained an occurrence of ADG001, 002, 004, 005, 006, 007, 009,
   010, 011 or 012, so this sample says nothing about those rules.
+
+## Scan with 0.2.0
+
+`run.py` with version 0.2.0 on Python 3.12.10 gives 2 findings, neither of them high:
+
+- the ADG008 finding above;
+- ADG003, low, on `import httpx` in traceAI#467 (`tests/test_zai_provider.py:13`): the package is in the
+  lockfile but not in the manifest. The labels list this line as an uncertain miss, from when ADG003 did
+  not run in that repository. The other 7 uncertain misses are still not reported.
+
+The new finding has no label as a finding, so `run.py` asks for one and `report.py --results` refuses to
+compute numbers. There is no precision or recall for 0.2.0 until someone labels it.
+
+Of the 3 files listed below as not analysed, the two with a byte order mark now are, and in
+`versioned_static.py` one line is skipped and the rest is checked.
 
 ## Check the numbers offline
 

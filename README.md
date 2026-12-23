@@ -6,13 +6,11 @@ A pull-request check for the bugs AI coding agents tend to write: swallowed exce
 calls in `async def`, imports of packages that are not declared (or do not exist), SQL built with
 f-strings, request input sent to an HTTP client or a system prompt, ORM queries in loops, calls and
 retries with no timeout or stop, mutable shared state, dead or shadowed code, hard-coded keys, and
-`pickle`/`eval`/unsafe YAML. It reads a unified diff, parses the
-changed Python files with CPython's `ast`, and reports only on lines the diff adds. No network
-calls, no LLM, and it never imports or runs the code it checks.
+`pickle`/`eval`/unsafe YAML.
 
-**Status: pass 2.** All twelve rules in [ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md) are built,
-some narrower than the spec (each row below says how). Everything under
-[Roadmap](#roadmap-not-built) is design only.
+It reads a unified diff, parses the changed Python files with CPython's `ast`, and reports only on
+lines the diff adds. It never imports or runs the code it checks. A scan is deterministic and local:
+no network and no LLM, unless you turn on the [optional verifier](#llm-verifier).
 
 ```console
 $ adg scan --base origin/main
@@ -28,10 +26,45 @@ findings: 6, files scanned: 1, gate: FAIL (fail-on: high)
 (Real output on eval case `c18`; reproduce with
 `adg scan --diff evals/diffs/18_c18-mixed-agent-endpoint.diff --root <fixture with the diff applied>`.)
 
-## What works now
+## Quickstart
 
-Each rule has a page in [docs/rules/](docs/rules/) with a real incident it relates to, bad and
-good code, and what it misses. SARIF results link to that page (`helpUri`).
+Python 3.11+. Not on PyPI yet:
+
+```bash
+pip install "git+https://github.com/foxfordkz-cyber/agent-diff-guard"
+
+# What this branch changes: work tree vs. merge-base(origin/main, HEAD)
+adg scan --base origin/main
+
+# A diff file (or - for stdin); --root is where the post-image files are
+git diff origin/main...HEAD > pr.diff
+adg scan --diff pr.diff --format sarif --output adg.sarif
+
+# Gate threshold: critical | high (default) | medium | low
+adg scan --base origin/main --fail-on medium --format json
+```
+
+Exit codes: `0` no finding at or above `--fail-on`, `1` at least one, `2` bad input (unparseable
+diff, unknown ref).
+
+To accept a finding, say why on the reported line, or alone on the line above it:
+
+```python
+db.execute(f"SELECT * FROM {table}")  # adg: ignore[ADG004] reason="table comes from an enum"
+```
+
+Several rules are separated by commas. Without a reason the comment does nothing. A suppressed finding
+does not count for the gate, but it stays in the text output and in `suppressed` of the JSON; SARIF
+leaves it out.
+
+The same scan also runs as a [GitHub Action](#github-action) on every pull request, and as an
+[MCP server](#mcp-server) that an agent calls on its own diff before it opens one.
+
+## Rules
+
+Each rule has a page in [docs/rules/](docs/rules/) with a real incident it relates to, bad and good
+code, and known misses. SARIF results link to it. The design, including the parts that are not built,
+is in [ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md).
 
 | ID | Rule | Reports | Does not report |
 |---|---|---|---|
@@ -48,65 +81,10 @@ good code, and what it misses. SARIF results link to that page (`helpUri`).
 | ADG011 | dead-or-shadowed-code | A function or class defined again later in the same block (high when a stub replaces a real body, else medium); a function annotated to return a value whose body is empty; a method that replaces a working or abstract same-module base-class method with `raise NotImplementedError` (both medium); the first statement after `return`/`raise`/`continue`/`break`/`sys.exit()`, and the body of `if False:`/`while False:` (medium if it calls something, else low). | `@overload`, `@abstractmethod`, methods of `ABC`/`Protocol` classes, declarations under `TYPE_CHECKING`, property setters and `singledispatch`; functions a decorator registers (`@mcp.tool(...)`, `@app.get(...)`, but not Flask views); a `NotImplementedError` whose message explains the refusal; empty functions in tests; alternatives in `try`/`except` or `if`/`else`; `-> None` and `Optional` stubs; `yield` after `return` or `if False:`. **Not** code after an `if`/`else` whose branches both return (no control-flow graph). |
 | ADG012 | prompt-injection-sink | Request input, HTTP response bodies or vector-store results (`similarity_search*`, `get_relevant_documents`) that reach `system=` of `*.messages.create/stream`, a `system`/`developer` message in `*.chat.completions.create/parse/stream` (inline or in a list assigned above the call), `instructions=` of `*.responses.create`, any `system_instruction=`, LangChain `SystemMessage` or a `("system", …)` tuple in `ChatPromptTemplate.from_messages`. High; critical when the same call passes `tools=`. Confidence 0.75. | Literals and module constants, values through `int()`/`len()` and the like, `Literal`/enum parameters, outside text in `user` messages. **Not** message lists built with `.append()`, tool or MCP `description=` strings, or the spec's configurable sources. Sinks are matched by call shape (`.messages.create`), not by client type. |
 
-Shared behaviour:
+In test code (`tests/`, `test_*.py`, `conftest.py`, …) findings are one severity level milder. ADG003 and
+ADG006 set their own levels there, and ADG010 mostly skips it.
 
-- **Diff-scoped.** A finding is reported only when the code it points at overlaps a `+` line.
-  Pre-existing problems in unchanged code are out of scope (eval case `c22`).
-- **Suppression.** `# adg: ignore[ADG004] reason="column comes from an enum"` on the reported line, or
-  alone on the line above it. Several rules are separated by commas. The reason is required: without
-  one the comment does nothing. Suppressed findings do not count for the gate; they are listed in the
-  text output and in `suppressed` of the JSON, and are left out of SARIF.
-- **Test code** (`tests/`, `test_*.py`, `conftest.py`, …) is one severity level milder. ADG003 and
-  ADG006 set their own levels there, and ADG010 mostly skips it (see the table).
-- **Robust input.** `git diff` with renames, deletions, binary files, mode-only changes, quoted
-  and non-ASCII paths, `\ No newline at end of file`, plain `diff -u`, CRLF input and Windows `\`
-  separators. `adg scan --base` does not depend on the user's git config (`diff.noprefix`,
-  `diff.mnemonicPrefix`, …), and `--root` can be a subdirectory. A hunk whose line count does not match its header is an error (exit 2), never a guess.
-- **Taint (ADG005, ADG012).** [`taint.py`](src/agent_diff_guard/taint.py) follows values inside one
-  function at a time: request-handler parameters and the request object are sources, and taint
-  passes through assignments, f-strings, `+`, `.format()`, `join`, containers, attributes and any
-  call that gets a tainted argument. It does not cross function boundaries or module state, and it
-  is not yet used by ADG004/ADG010, which still report "origin not traced".
-- **Base version (ADG008).** The pre-image is rebuilt from the post-image and the diff's hunks, so
-  the removed-timeout check needs no git access.
-- **Syntax errors** do not blind the whole file. When CPython's `ast` rejects a file (a
-  half-written line, a missing colon, syntax newer than the running Python), the lines it reports
-  are replaced with neutral code that keeps the line numbers and block structure, and the rest is
-  parsed again. tree-sitter-python is used only to find where the broken statement ends and what a
-  broken `def`/`class` header is called; the rules still run on `ast`. The file gets a
-  `parse_issues` entry naming the skipped lines, findings in it lose 0.15 confidence, and a
-  finding whose code includes a skipped line is dropped. A file that `ast` parses never goes
-  through this path (tested on every eval post-image and this repository's sources). After an
-  unterminated triple-quoted string nothing below it is checked. If a file still cannot be parsed,
-  it is a `parse_issues` entry and the other files are still checked. So is a manifest that is not
-  valid TOML, and a file nested too deeply for Python's own parser.
-- **Output**: text, JSON (`AuditReport`, a Pydantic v2 model; schema in
-  [`schemas/audit_report.schema.json`](schemas/audit_report.schema.json)) or SARIF 2.1.0 for GitHub
-  code scanning, with CWE tags, `security-severity`, 1-based code-point columns and a
-  line-shift-stable fingerprint.
-
-## Install and use
-
-Python 3.11+. Not on PyPI yet:
-
-```bash
-pip install "git+https://github.com/foxfordkz-cyber/agent-diff-guard"
-```
-
-```bash
-# What this branch changes: work tree vs. merge-base(origin/main, HEAD)
-adg scan --base origin/main
-
-# A diff file (or - for stdin); --root is where the post-image files are
-git diff origin/main...HEAD > pr.diff
-adg scan --diff pr.diff --format sarif --output adg.sarif
-
-# Gate threshold: critical | high (default) | medium | low
-adg scan --base origin/main --fail-on medium --format json
-```
-
-Exit codes: `0` no finding at or above `--fail-on`, `1` at least one, `2` bad input (unparseable
-diff, unknown ref). `--base` uses `git diff --merge-base`, so untracked files are not included.
+## Integrations
 
 ### GitHub Action
 
@@ -177,14 +155,16 @@ Tools, all read-only and local:
 `repo_path` must resolve (symlinks included) inside an allowed root: the `--allow-root`
 directories, else `ADG_ALLOWED_ROOTS` (`:`-separated, `;` on Windows), else the directory the
 server started in. `base_ref` must match `^[\w./@^~][\w./@^~-]{0,199}$` and contain no `..`;
-git runs with a fixed argument list, never a shell. Paths inside a supplied diff must be relative
-and stay inside `repo_path`. Arguments a tool does not declare are rejected, not ignored.
+git runs with a fixed argument list, never a shell. Paths inside a supplied diff must be relative,
+and every file read or directory listed must resolve inside `repo_path`.
+Arguments a tool does not declare are rejected, not ignored.
 
-### LLM verifier (optional)
+### LLM verifier
 
-`adg scan --llm` sends the findings the rules are unsure about (spec section 8.1: medium severity
-or above, and confidence from 0.30 to below 0.90, or below 0.97 for ADG005 and ADG012; ADG003 is
-never sent) to a model, one finding per call, with the surrounding lines. The model can only answer for that finding:
+Optional. `adg scan --llm` sends the findings the rules are unsure about to a model, one finding per
+call, with the surrounding lines: medium severity or above, and confidence from 0.30 to below 0.90, or
+below 0.97 for ADG005 and ADG012. ADG003 and suppressed findings are never sent. The model can only
+answer for that finding:
 
 - `confirmed` or `uncertain`: the finding stays as it was.
 - `rejected`: the finding stays in the report at severity `info`, so it no longer fails the gate.
@@ -211,11 +191,40 @@ its full reservation. Findings that did not fit stay as the rules reported them 
 The Anthropic adapter uses `claude-opus-5-5` by default (`ADG_LLM_MODEL` to change it,
 `ADG_LLM_MAX_OUTPUT_TOKENS` for the per-call cap, default 2,048, which includes thinking tokens).
 Credentials come from the Anthropic SDK (`ANTHROPIC_API_KEY`, or a profile from `ant auth login`).
-String literals that look like secrets, and every literal on a line with an ADG006 finding, are
-replaced with `<REDACTED len=N>` before anything is sent, and the code is wrapped in
-`<untrusted_code>` with an instruction to ignore what it says.
+Before anything is sent, private keys, string literals that look like secrets and every literal on a
+line with an ADG006 finding (suppressed or not) are replaced with `<REDACTED len=N>`, and the code is
+wrapped in `<untrusted_code>` with an instruction to ignore what it says. No real API call has been made
+yet: the adapter is tested against a fake client.
+
+## How it works
+
+- **Diff-scoped.** A finding is reported only when the code it points at overlaps a `+` line.
+- **Input.** `git diff` with renames, deletions, binary files, mode-only changes, quoted and non-ASCII
+  paths, plain `diff -u`, CRLF and Windows `\` separators. `--base` does not depend on the user's git
+  config (`diff.noprefix`, `diff.mnemonicPrefix`, …), and `--root` can be a subdirectory. A hunk whose
+  line count does not match its header is an error (exit 2), never a guess.
+- **Taint (ADG005, ADG012).** [`taint.py`](src/agent_diff_guard/taint.py) follows request-handler
+  parameters and the request object inside one function, through assignments, f-strings, `+`,
+  `.format()`, `join`, containers, attributes and any call that gets a tainted argument.
+- **Base version (ADG008).** The pre-image is rebuilt from the post-image and the diff's hunks, so the
+  removed-timeout check needs no git access.
+- **Syntax errors** do not blind the whole file. The lines `ast` rejects are replaced with neutral code
+  that keeps the line numbers, and the rest is parsed again; tree-sitter-python is used only to find
+  where the broken statement ends. The file gets a `parse_issues` entry naming the skipped lines,
+  findings in it lose 0.15 confidence, and a finding that includes a skipped line is dropped. A file or
+  manifest that still cannot be parsed is a `parse_issues` entry, and the other files are checked.
+- **Output.** Text, JSON (`AuditReport`, a Pydantic v2 model; schema in
+  [`schemas/audit_report.schema.json`](schemas/audit_report.schema.json)) or SARIF 2.1.0 for GitHub
+  code scanning, with CWE tags, `security-severity`, 1-based code-point columns and a fingerprint that
+  does not change when lines shift.
 
 ## Evaluation
+
+Three sets, each for a different question: do the rules do what they say, what do they find in agents'
+pull requests, and how often are they wrong on ordinary code. None of them tells how accurate this
+version is on your code.
+
+### Synthetic cases
 
 `adg eval evals/dataset.json` on the 25 cases in [`evals/`](evals/), output of this commit:
 
@@ -235,86 +244,71 @@ replaced with `<REDACTED len=N>` before anything is sent, and the code is wrappe
 | ADG012 | 2 | 0 | 0 | 1.00 | 1.00 |
 | **all 12** | 46 | 1 | 0 | 0.98 | 1.00 |
 
-- Clean and hard-negative cases with any finding: 0 of 7.
-- The one false positive is ADG008 on `sync/job.py:11` in `c24`: `sh(["rsync", ...], check=True)`
-  (`subprocess.run` imported as `sh`) has no timeout. The case was labelled before ADG008 covered
-  subprocess calls. The rule reports it on purpose, since a hung `rsync` blocks the job, but the
-  label was left as it is rather than edited to fit the rule, so it counts against precision.
-- No labelled finding is missed, and no label belongs to an unbuilt rule any more.
-- Matching is exact and one-to-one on `(rule_id, path, line)`.
+- Clean and hard-negative cases with any finding: 0 of 7. No labelled finding is missed.
+- The one false positive is ADG008 on `sync/job.py:11` in `c24`: `subprocess.run` without a timeout. The
+  rule reports it on purpose, since a hung child process blocks the job, but the case was labelled
+  before the rule covered subprocess calls, and the label was not edited to fit the rule.
 
-**Read these numbers as a regression suite, not as accuracy.** The cases were written by the
-same author as the rules, with the rules in mind, so a perfect score here says the rules do what
-the spec says on 25 small synthetic PRs, nothing about real-world precision. The tests in
-`tests/test_detectors.py` include, for each rule added in pass 2, a case the rule is known to miss,
-marked `xfail(strict=True)` (a timeout parameter defaulting to `None`, a URL stored by one handler
-and fetched by another, a system message added with `.append()`, …).
+**This is a regression suite, not a measure of accuracy.** The cases were written by the same author as
+the rules, with the rules in mind. Cases a rule is known to miss are in `tests/test_detectors.py`,
+marked `xfail(strict=True)`.
 
-### Accuracy on real agent PRs
+### Real agent pull requests
 
-The only evaluation on code written by agents is [`evals/real/`](evals/real/): 20 public PRs
-written by Copilot, Devin, Claude Code, Cursor and Codex, chosen by a rule fixed in advance, every
-added line read and labelled by hand.
+[`evals/real/`](evals/real/README.md): 20 public PRs written by Copilot, Devin, Claude Code, Cursor and
+Codex, chosen by a rule fixed in advance, every added line read and labelled. For the scan that was
+labelled (commit `d290432`), recomputed offline by `python evals/real/report.py --check`:
 
-- adg reported 1 finding in 3,060 added Python lines, and it matched its rule's documented pattern:
-  precision 1 of 1 (95% interval 0.21 to 1.00).
-- Recall is 1 of 1 counting only the misses the labeller was sure of, and 1 of 9 counting 8
-  uncertain ones (95% interval 0.02 to 0.44).
-- 10 of the 12 rules had nothing to find in this sample.
+- 1 finding in 3,060 added Python lines, and it matched its rule: precision 1 of 1 (95% interval 0.21 to
+  1.00).
+- Recall is 1 of 1 counting only the misses the labeller was sure of, and 1 of 9 counting 8 uncertain
+  ones (95% interval 0.02 to 0.44).
+- 10 of the 12 rules had nothing to find.
 
-These numbers are for commit `d290432`. The rules have changed since (see below), and the scan has not
-been repeated.
+The rules have changed since. Scanned again with this version, the 20 PRs give 2 findings, none of them
+high: the same one, and an ADG003 (low) on a line the labels list as an uncertain miss. It has not been
+labelled as a finding, so there is no precision figure for this version. With one or two findings the
+sample cannot tell a good detector from a lucky one anyway.
 
-With one finding the sample cannot tell a good detector from a lucky one. Labels, SHAs, the
-selection rule and a script that re-runs the scan are in [`evals/real/`](evals/real/README.md).
+### Published packages
 
-### Precision on published packages
+[`evals/corpus/`](evals/corpus/README.md) scans 76 pinned PyPI packages (6.3 million lines) as if one pull
+request had added each of them, and scores a random sample of up to 10 findings per rule. The labelled
+packages were chosen before anyone saw a finding in them. The last sample, `held_out`:
 
-[`evals/corpus/`](evals/corpus/README.md) scans 76 pinned PyPI packages (6.3 million lines) as if one
-pull request had added each of them, and scores a random sample of up to 10 findings per rule that was
-labelled by hand. The labelled packages were chosen before anyone saw a finding in them.
-
-| Findings in the last sample, `held_out` | |
+| Findings in the sample | |
 |---|---|
 | Correct: the message is true and its advice can be followed | 48 of 87 (0.55, 95% interval 0.45 to 0.65) |
 | Correct, of those that would fail the default gate | 7 of 17 (0.41, 95% interval 0.22 to 0.64) |
 | Worth a change in review | 14 of 87 |
 
-It splits by rule: ADG001, ADG002, ADG008 and ADG009 were right 40 times of 40; ADG003 3 of 6, ADG004
-2 of 10, ADG006 0 of 10, ADG007 0 of 1, ADG010 2 of 10 and ADG011 1 of 10. The false-positive classes this
-sample showed have been fixed since (31 of its findings are gone, one of them a correct one), but
-**the rules have not been measured on unseen code after those fixes**. Until they are, expect false
-alarms from the second group, above all from ADG003 and ADG004, which can fail the gate.
-`--fail-on critical` leaves only the hard-coded keys (ADG006) and prompt injection into calls with
-tools (ADG012).
+ADG001, ADG002, ADG008 and ADG009 were right 40 times of 40. The others were mostly wrong: ADG003 3 of 6,
+ADG004 2 of 10, ADG006 0 of 10, ADG007 0 of 1, ADG010 2 of 10, ADG011 1 of 10. The false-positive classes the
+sample showed have been corrected since: 31 of its 91 findings are gone, one of them a correct one. But
+**the rules have not been measured on unseen code after those corrections**, so expect false alarms,
+above all from ADG003, which is 341 of the 478 findings in `held_out` that would fail the default gate.
+`--fail-on critical` leaves only hard-coded keys (ADG006) and prompt injection into calls with tools
+(ADG012).
 
-These packages are mature code written mostly by people, so the sample says nothing about recall, or
-about how often agents make these mistakes. The labels come from one reader, an AI coding agent, and
-nobody has checked them.
+These packages are mature code written mostly by people, so this says nothing about recall, or about how
+often agents make these mistakes. In both labelled sets the labels come from one reader, an AI coding
+agent, and nobody has checked them.
 
-One check outside the eval set: `adg scan --base main` on this repository's own branches. On the
-pass-1 branch it found a false-positive class the 25 cases did not have (`from conftest import ...`
-in `tests/` reported as ADG003); sibling modules now count as first-party, with a regression test.
-On the pass-2 branch it reports 0 findings in the 12 changed Python files.
+## What it does not do
 
-How the dataset is built: [`evals/build_dataset.py`](evals/build_dataset.py) holds each case as a
-pre-image and a post-image with `# expect: ADGxxx` markers. It commits both into a throw-away git
-repository, records the real `git diff`, turns the markers into `(rule, path, line)` labels, and
-writes `evals/dataset.json`, `evals/diffs/NN_<id>.diff` and the pre-image in
-`evals/fixtures/<id>/`. `git apply` of each diff inside its fixture reproduces the post-image
-byte for byte (checked in CI), and `--check` fails CI if any generated file drifts.
-
-## Roadmap (not built)
-
-None of this exists in the code yet; most of it is designed in
-[ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md).
-
-- Request taint for ADG004/ADG010 severity, and calls followed across functions in the same
-  module (taint through helpers, a call graph for ADG002).
-- The parts of pass-2 rules the spec has and the code does not: ADG008's LLM SDK client timeouts
-  and `max_retries` check, ADG005's `ipaddress` sanitizer and configurable validators, ADG012's
-  tool/MCP `description=` sinks and configurable untrusted sources.
-- PyPI existence check for ADG003 (to separate "not declared" from "does not exist").
+- **Other languages and files.** Only `.py` files are checked; `.env`, YAML and notebooks are not.
+- **Old problems.** Code the diff does not add is out of scope, and so are files git does not track:
+  `git add` a new file before `--base`, or it is not scanned.
+- **Follow values between functions.** There is no call graph. Taint stops at the function boundary,
+  blocking helpers called from a coroutine are missed, and ADG004 and ADG010 do not know whether a
+  value came from a request.
+- **Look packages up.** ADG003 compares imports with the manifests and a built-in list of well-known
+  names, never with PyPI, so it cannot prove that a package does not exist.
+- **Find more with the LLM.** The verifier can only confirm or downgrade what the rules reported.
+- **Everything in the spec.** Not built: ADG008's LLM SDK client timeouts and `max_retries` check,
+  ADG005's `ipaddress` sanitizer and configurable validators, ADG012's tool and MCP `description=`
+  sinks and configurable sources, and the `[tool.agent-diff-guard]` configuration table.
+- **Install from PyPI.** No version has been published.
 
 ## Development
 
@@ -324,10 +318,15 @@ pip install -e ".[dev]"
 pytest -q && ruff check . && mypy && python evals/build_dataset.py --check
 ```
 
-The tests run the engine on real `git diff` output from temporary repositories; nothing is mocked.
-CI runs on Python 3.11, 3.12 and 3.13 on Ubuntu, plus 3.13 on Windows.
+The tests run the engine on real `git diff` output from temporary repositories; only the LLM provider
+is replaced by a fake. CI runs on Python 3.11, 3.12 and 3.13 on Ubuntu, plus 3.13 on Windows.
 
-## Releasing
+[`evals/build_dataset.py`](evals/build_dataset.py) holds each synthetic case as a pre-image and a
+post-image with `# expect: ADGxxx` markers. It records the real `git diff` between them, turns the
+markers into `(rule, path, line)` labels, and writes `evals/dataset.json`, the diffs and the fixtures.
+`--check` fails CI if a generated file drifts.
+
+### Releasing
 
 The version lives in `src/agent_diff_guard/__init__.py`; `pyproject.toml` reads it from there.
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds the sdist and wheel on every

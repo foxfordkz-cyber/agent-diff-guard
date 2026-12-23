@@ -1,4 +1,4 @@
-"""`adg scan` and `adg eval`.
+"""`adg scan`, `adg eval` and `adg mcp`.
 
 Exit codes: 0 gate passed or warned, 1 a finding at or above --fail-on, 2 usage or diff error.
 """

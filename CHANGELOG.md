@@ -5,9 +5,6 @@ the report format or a rule's behaviour.
 
 ## 0.2.0 (unreleased)
 
-This entry lists the pull requests prepared for 0.2.0. A line whose pull request is not merged at
-release time is removed before tagging.
-
 ### Added
 
 - Rules ADG005 (SSRF), ADG007 (ORM query in a loop), ADG008 (unbounded external call),
@@ -33,16 +30,38 @@ release time is removed before tagging.
 - `evals/real/`: 20 public pull requests written by AI coding agents, labelled by hand, and a
   script that reproduces the precision and recall reported in the README.
   ([#9](https://github.com/foxfordkz-cyber/agent-diff-guard/pull/9))
+- `# adg: ignore[ADG004] reason="..."` accepts a finding. It needs a reason, stops counting for the
+  gate and stays listed as `suppressed` in the text and JSON reports.
+- `evals/real/report.py --check` recomputes the published real-world numbers offline and fails on a
+  missing, partial or malformed snapshot.
+- `evals/corpus/`: 76 pinned PyPI packages, a labelled sample of findings, and a script that reproduces
+  the precision reported in the README.
 - `adg --version`, package metadata for PyPI, a `py.typed` marker, and a release workflow that
   builds and checks the sdist and wheel and publishes tagged versions through PyPI Trusted
   Publishing.
 
 ### Changed
 
+- ADG003 reads the manifests of every directory from the file up to the repository root, including
+  `setup.py` (parsed, not run), `setup.cfg`, `tox.ini`, `Pipfile`, conda files and PEP 723 blocks, and
+  stays silent when dependencies are computed. It tells an undeclared real package from an unknown name.
+- ADG004, ADG006, ADG007, ADG009, ADG010 and ADG011 skip patterns that the package sample showed to be
+  harmless. Findings in test code are one severity level milder.
 - `adg scan --base` rejects a ref that starts with `-`, contains characters other than letters,
   digits and `_ . / @ ^ ~ -`, is longer than 200 characters, or contains `..`. ([#5](https://github.com/foxfordkz-cyber/agent-diff-guard/pull/5))
 - The JSON report has a `verification` key, `null` unless `--llm` was used.
   ([#6](https://github.com/foxfordkz-cyber/agent-diff-guard/pull/6))
+
+### Fixed
+
+- `adg scan --base` no longer skips files, with exit code 0, when the user's git config sets
+  `diff.noprefix` or `diff.mnemonicPrefix`, or when `--root` is a subdirectory.
+- A byte order mark, a broken `pyproject.toml` or one deeply nested expression no longer loses the file
+  or the run.
+- A secret with escapes, or quoted by another rule on the same line, no longer appears in reports.
+- Private keys are redacted from what `--llm` sends even when they span several lines, start above the
+  lines that are sent, or have no finding because the diff did not touch them.
+- The MCP server does not list directories that a symlink places outside `repo_path`.
 
 ## 0.1.0
 
