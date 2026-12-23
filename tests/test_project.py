@@ -232,7 +232,7 @@ DEEP = "[" * 3000 + "]" * 3000
     ("name", "text", "reported"),
     [
         ("pyproject.toml", f"[tool.x]\na = {DEEP}\n", True),
-        ("pyproject.toml", "[tool." + ".".join(["x"] * 3000) + "]\na = 1\n", False),  # read without recursion
+        ("pyproject.toml", "[tool." + ".".join(["x"] * 980) + "]\na = 1\n", False),  # newer Pythons refuse 1000
         ("pyproject.toml", f"[tool.x]\na = {'1' * 5000}\n", True),  # int() refuses it
         ("Pipfile", f"a = {DEEP}\n", True),
         ("uv.lock", f"a = {DEEP}\n", False),  # a lockfile only softens findings
