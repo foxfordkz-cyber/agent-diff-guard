@@ -280,10 +280,10 @@ labelled (commit `d290432`), recomputed offline by `python evals/real/report.py 
   ones (95% interval 0.02 to 0.44).
 - 10 of the 12 rules had nothing to find.
 
-The rules have changed since. Scanned again with this version, the 20 PRs give 2 findings, none of them
-high: the same one, and an ADG003 (low) on a line the labels list as an uncertain miss. It has not been
-labelled as a finding, so there is no precision figure for this version. With one or two findings the
-sample cannot tell a good detector from a lucky one anyway.
+The rules have changed since. Scanned again with commit `0df4975`, which has the rules of this version, the
+20 PRs give 2 findings, none of them high: the same one, and an ADG003 (low) on a line the labels list as an
+uncertain miss. It has not been labelled as a finding, so there is no precision figure for this version.
+With one or two findings the sample cannot tell a good detector from a lucky one anyway.
 
 ### Published packages
 
