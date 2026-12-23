@@ -96,9 +96,11 @@ class DirSource:
 
 
 RECOVERED_PENALTY = 0.15
+NOT_FOUND = "post-image not found"
+BOM = "\ufeff"  # valid at the start of a Python file, but ast.parse(str) rejects it
 
 
-def _ranges(lines: frozenset[int]) -> str:
+def line_ranges(lines: frozenset[int]) -> str:
     """{3, 4, 5, 9} -> 'lines 3-5, 9'."""
     out: list[str] = []
     for n in sorted(lines):
@@ -155,8 +157,9 @@ def scan(diff_text: str, source: FileSource, *, fail_on: Severity = Severity.HIG
             continue
         text = source.read(fd.path)
         if text is None:
-            issues.append(ParseIssue(path=fd.path, message="post-image not found"))
+            issues.append(ParseIssue(path=fd.path, message=NOT_FOUND))
             continue
+        text = text.removeprefix(BOM)
         try:
             tree, recovered = recovery.parse(text, filename=fd.path)
         except SyntaxError as exc:
@@ -170,16 +173,16 @@ def scan(diff_text: str, source: FileSource, *, fail_on: Severity = Severity.HIG
                     path=fd.path,
                     line=recovered.error_line or None,
                     message=f"syntax error: {recovered.error_msg}; {len(replaced)} line(s) skipped "
-                    f"({_ranges(replaced)}), the rest of the file was checked",
+                    f"({line_ranges(replaced)}), the rest of the file was checked",
                 )
             )
         scanned.append(fd.path)
         base = None
         if (pre := fd.pre_image(text)) is not None:
             with contextlib.suppress(SyntaxError, ValueError):
-                base = ast.parse(pre)
+                base = ast.parse(pre.removeprefix(BOM))
         module = Module.build(fd.path, tree, project, source.sibling_modules(fd.path), base)
-        lines = text.splitlines()
+        lines = recovery.NEWLINE.split(text)  # numbered as ast numbers them, unlike splitlines()
         added = fd.added_lines
         for detector in DETECTORS:
             for hit in detector(module):

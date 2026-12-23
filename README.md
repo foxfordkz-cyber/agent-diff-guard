@@ -28,6 +28,23 @@ findings: 6, files scanned: 1, gate: FAIL (fail-on: high)
 (Real output on eval case `c18`; reproduce with
 `adg scan --diff evals/diffs/18_c18-mixed-agent-endpoint.diff --root <fixture with the diff applied>`.)
 
+With `--explain` the report also shows which lines the diff changed, why each rule matters and how
+to fix it. Part of the output on the example in the [tutorial](docs/tutorial.md)
+(`python examples/async_feeds/run.py`):
+
+```console
+$ adg scan --diff first-draft.diff --root work --explain
+...
+== Below the gate (2) ==
+
+feeds/poller.py:14  ADG008 medium   `subprocess.run` has no `timeout=`, so a child process that hangs blocks the caller forever.
+    changed: line 18
+      14 |     done = subprocess.run(
+         | ...
+    + 18 |         check=True,
+...
+```
+
 ## What works now
 
 Each rule has a page in [docs/rules/](docs/rules/) with a real incident it relates to, bad and
@@ -53,8 +70,10 @@ Shared behaviour:
 - **Diff-scoped.** A finding is reported only when the code it points at overlaps a `+` line.
   Pre-existing problems in unchanged code are out of scope (eval case `c22`).
 - **Robust input.** `git diff` with renames, deletions, binary files, mode-only changes, quoted
-  and non-ASCII paths, `\ No newline at end of file`, plain `diff -u`, CRLF input and Windows `\`
-  separators. A hunk whose line count does not match its header is an error (exit 2), never a guess.
+  and non-ASCII paths, the path prefixes of `diff.noprefix` and `diff.mnemonicPrefix`,
+  `\ No newline at end of file`, plain `diff -u`, CRLF input and Windows `\` separators. Files in
+  another encoding do not stop the scan, and a UTF-8 BOM is not a syntax error. A hunk whose line
+  count does not match its header is an error (exit 2), never a guess.
 - **Taint (ADG005, ADG012).** [`taint.py`](src/agent_diff_guard/taint.py) follows values inside one
   function at a time: request-handler parameters and the request object are sources, and taint
   passes through assignments, f-strings, `+`, `.format()`, `join`, containers, attributes and any
@@ -72,9 +91,12 @@ Shared behaviour:
   through this path (tested on every eval post-image and this repository's sources). After an
   unterminated triple-quoted string nothing below it is checked. If a file still cannot be parsed,
   it is a `parse_issues` entry and the other files are still checked.
-- **Output**: text, JSON (`AuditReport`, a Pydantic v2 model; schema in
-  [`schemas/audit_report.schema.json`](schemas/audit_report.schema.json)) or SARIF 2.1.0 for GitHub
-  code scanning, with CWE tags, `security-severity`, 1-based code-point columns and a
+- **Repeatable.** The same change gives the same report: `--base` can be run from any directory of
+  the repository (paths are relative to its top level, and dependency manifests are read there), and
+  `diff.*` git settings that would change the paths, their order or the added lines are overridden.
+- **Output**: text (one line per finding, or `--explain`), JSON (`AuditReport`, a Pydantic v2 model;
+  schema in [`schemas/audit_report.schema.json`](schemas/audit_report.schema.json)) or SARIF 2.1.0
+  for GitHub code scanning, with CWE tags, `security-severity`, 1-based code-point columns and a
   line-shift-stable fingerprint.
 
 ## Install and use
@@ -93,12 +115,17 @@ adg scan --base origin/main
 git diff origin/main...HEAD > pr.diff
 adg scan --diff pr.diff --format sarif --output adg.sarif
 
+# Show the changed lines, why each rule matters and how to fix it
+adg scan --base origin/main --explain
+
 # Gate threshold: critical | high (default) | medium | low
 adg scan --base origin/main --fail-on medium --format json
 ```
 
 Exit codes: `0` no finding at or above `--fail-on`, `1` at least one, `2` bad input (unparseable
-diff, unknown ref). `--base` uses `git diff --merge-base`, so untracked files are not included.
+diff, unknown ref, wrong options). `--explain` does not change them, and works with the text format
+only. New here? The [tutorial](docs/tutorial.md) goes through one async change. `--base` uses
+`git diff --merge-base`, so untracked files are not included.
 
 ### GitHub Action
 

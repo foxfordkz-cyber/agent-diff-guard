@@ -1,0 +1,35 @@
+diff --git a/feeds/poller.py b/feeds/poller.py
+index a6b7e41..24d12f0 100644
+--- a/feeds/poller.py
++++ b/feeds/poller.py
+@@ -2,6 +2,7 @@
+ 
+ import asyncio
+ import subprocess
++import time
+ 
+ 
+ class FeedError(Exception):
+@@ -14,7 +15,7 @@ def revision() -> str:
+         ["git", "rev-parse", "--short", "HEAD"],
+         capture_output=True,
+         text=True,
+-        timeout=10,
++        check=True,
+     )
+     return done.stdout.strip()
+ 
+@@ -26,5 +27,11 @@ async def fetch(name: str) -> str:
+     return f"{name}: ok"
+ 
+ 
+-async def poll(names: list[str]) -> list[str]:
+-    return [await fetch(name) for name in names]
++async def poll(names: list[str], lines: list[str] = []) -> list[str]:
++    for name in names:
++        try:
++            lines.append(await fetch(name))
++        except Exception:
++            pass
++        time.sleep(0.1)  # be polite to the server
++    return lines

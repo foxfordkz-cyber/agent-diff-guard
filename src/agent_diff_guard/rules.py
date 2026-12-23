@@ -21,6 +21,9 @@ class RuleMeta:
     cwe: tuple[str, ...]
     precision: str  # SARIF/GitHub: very-high | high | medium | low
     security_severity: str | None  # GitHub code scanning reads this from the rule only, "0.1".."10.0"
+    # Shown by `adg scan --explain`. The code-quality rules have them; the others link to their page.
+    why: str | None = None
+    fix: str | None = None
 
     @property
     def help_uri(self) -> str:
@@ -39,6 +42,14 @@ RULES: dict[RuleId, RuleMeta] = {
             cwe=("CWE-390", "CWE-396"),
             precision="high",
             security_severity=None,
+            why=(
+                "The failure leaves no trace: the caller carries on as if the step had worked, and nobody can tell "
+                "later what broke."
+            ),
+            fix=(
+                "Catch the exception you expect (`except KeyError:`) and let the rest propagate. If any failure "
+                "really is acceptable here, record it first with `logging.exception(...)`."
+            ),
         ),
         RuleMeta(
             id=RuleId.BLOCKING_IO_IN_ASYNC,
@@ -49,6 +60,15 @@ RULES: dict[RuleId, RuleMeta] = {
             cwe=("CWE-400",),
             precision="high",
             security_severity=None,
+            why=(
+                "An event loop runs one thing at a time: until this call returns, every other task in the process "
+                "waits."
+            ),
+            fix=(
+                "Await an async equivalent (`asyncio.sleep`, `httpx.AsyncClient`, "
+                "`asyncio.create_subprocess_exec`), or run the call in a thread with `await "
+                "asyncio.to_thread(func, ...)`."
+            ),
         ),
         RuleMeta(
             id=RuleId.UNRESOLVABLE_IMPORT,
@@ -59,6 +79,14 @@ RULES: dict[RuleId, RuleMeta] = {
             cwe=("CWE-829", "CWE-1357"),
             precision="very-high",
             security_severity="8.1",
+            why=(
+                "The import works only where the package happens to be installed: a clean install of this project "
+                "stops with ModuleNotFoundError."
+            ),
+            fix=(
+                "Check that the package exists and is the one you mean, then declare it in `pyproject.toml` or "
+                "`requirements*.txt`. Put an optional import in `try: ... except ImportError:`."
+            ),
         ),
         RuleMeta(
             id=RuleId.SQL_INJECTION,
@@ -99,6 +127,14 @@ RULES: dict[RuleId, RuleMeta] = {
             cwe=("CWE-1073",),
             precision="medium",
             security_severity=None,
+            why=(
+                "The loop sends one query per item: 1,000 items cost 1,000 round trips, which a small test "
+                "database does not show."
+            ),
+            fix=(
+                "Fetch everything with one query before the loop (`filter(id__in=ids)` in Django, "
+                "`where(Model.id.in_(ids))` in SQLAlchemy) and look the items up in a dict."
+            ),
         ),
         RuleMeta(
             id=RuleId.UNBOUNDED_EXTERNAL_CALL,
@@ -109,6 +145,14 @@ RULES: dict[RuleId, RuleMeta] = {
             cwe=("CWE-400", "CWE-835"),
             precision="high",
             security_severity=None,
+            why=(
+                "If the other side stops answering, the call or the retry loop never ends and holds its thread, "
+                "worker or connection."
+            ),
+            fix=(
+                "Pass an explicit `timeout=`, and give every retry a limit: `stop=stop_after_attempt(5)`, "
+                "`max_tries=5`, or an attempt counter or deadline checked in the loop."
+            ),
         ),
         RuleMeta(
             id=RuleId.MUTABLE_SHARED_STATE,
@@ -119,6 +163,11 @@ RULES: dict[RuleId, RuleMeta] = {
             cwe=("CWE-1188", "CWE-362"),
             precision="high",
             security_severity="6.5",
+            why="The object is created once and then shared, so data from one call or request shows up in the next.",
+            fix=(
+                "Default to `None` and build the value inside the function. Keep per-request data out of "
+                "module-level variables."
+            ),
         ),
         RuleMeta(
             id=RuleId.UNSAFE_DESERIALIZATION,
@@ -139,6 +188,11 @@ RULES: dict[RuleId, RuleMeta] = {
             cwe=("CWE-561",),
             precision="high",
             security_severity=None,
+            why=(
+                "The code never runs, or a later definition silently replaces it, so the program does not do what "
+                "the source seems to say."
+            ),
+            fix="Delete the unreachable or duplicate code, or write the missing body.",
         ),
         RuleMeta(
             id=RuleId.PROMPT_INJECTION_SINK,

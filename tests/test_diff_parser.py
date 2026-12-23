@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from conftest import Repo
+from conftest import Repo, git
 
 from agent_diff_guard.diff_parser import DiffParseError, parse_unified_diff
 
@@ -77,9 +77,31 @@ def test_malformed_hunks_raise_instead_of_guessing(body: str) -> None:
         parse_unified_diff("--- a/f.py\n+++ b/f.py\n" + body)
 
 
-def test_pre_image_is_rebuilt_from_the_post_image_and_hunks(repo: Repo) -> None:
-    before = "".join(f"line {i}\n" for i in range(30))
-    after = before.replace("line 2\n", "").replace("line 15\n", "changed\nadded\n") + "tail\n"
+@pytest.mark.parametrize("config", ["diff.noprefix=false", "diff.noprefix=true", "diff.mnemonicPrefix=true"])
+def test_paths_under_every_git_prefix_setting(repo: Repo, config: str) -> None:
+    """`a`, `b` and `w` are real directories here, so a prefix cannot be guessed from the path alone."""
+    text = "".join(f"line {i}\n" for i in range(20))
+    repo.write({"b/mod.py": "x\n", "a/moved.py": text, "w/gone.py": "old\n", "b/run.sh": "x\n", "a/café.py": "x\n"})
+    repo.commit()
+    (repo.root / "w/gone.py").unlink()
+    (repo.root / "a/moved.py").rename(repo.root / "b/moved.py")
+    repo.write({"b/mod.py": "y\n", "b/moved.py": text + "end\n", "w/new file.py": "x\n", "a/café.py": "y\n"})
+    git(repo.root, "add", "-A")
+    git(repo.root, "update-index", "--chmod=+x", "b/run.sh")
+    assert by_path(git(repo.root, "-c", config, "diff", "--cached", "-M")) == {
+        "a/café.py": ("modified", [1], "a/café.py", False),
+        "b/mod.py": ("modified", [1], "b/mod.py", False),
+        "b/moved.py": ("renamed", [21], "a/moved.py", False),
+        "b/run.sh": ("modified", [], "b/run.sh", False),
+        "w/gone.py": ("deleted", [], "w/gone.py", False),
+        "w/new file.py": ("added", [1], None, False),
+    }
+
+
+@pytest.mark.parametrize("line", ["line {}\n", "\x0c line {} \u2028 \x85 \x1c\n"])
+def test_pre_image_is_rebuilt_from_the_post_image_and_hunks(repo: Repo, line: str) -> None:
+    before = "".join(line.format(i) for i in range(30))
+    after = before.replace(line.format(2), "").replace(line.format(15), "changed\nadded\n") + "tail\n"
     repo.write({"m.py": before})
     repo.commit()
     repo.write({"m.py": after, "new.py": "x = 1\n"})

@@ -1,0 +1,25 @@
+diff --git a/feeds/poller.py b/feeds/poller.py
+index a6b7e41..9742e26 100644
+--- a/feeds/poller.py
++++ b/feeds/poller.py
+@@ -14,6 +14,7 @@ def revision() -> str:
+         ["git", "rev-parse", "--short", "HEAD"],
+         capture_output=True,
+         text=True,
++        check=True,
+         timeout=10,
+     )
+     return done.stdout.strip()
+@@ -27,4 +28,11 @@ async def fetch(name: str) -> str:
+ 
+ 
+ async def poll(names: list[str]) -> list[str]:
+-    return [await fetch(name) for name in names]
++    lines = []
++    for name in names:
++        try:
++            lines.append(await fetch(name))
++        except FeedError as exc:
++            lines.append(str(exc))
++        await asyncio.sleep(0.1)  # be polite to the server
++    return lines

@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser
 
-_NEWLINE = re.compile(r"\r\n|\r|\n")  # the line endings CPython's tokenizer counts
+NEWLINE = re.compile(r"\r\n|\r|\n")  # the line endings CPython's tokenizer counts
 _HEADER = re.compile(r"(?P<async>async\s+)?(?P<kw>def|class)\s+(?P<name>[A-Za-z_]\w*)")
 
 
@@ -123,7 +123,7 @@ def parse(text: str, filename: str = "<unknown>") -> tuple[ast.Module, Recovered
         if parser is None:
             raise
         first = error = exc  # `exc` is unbound after the except block
-    lines = _NEWLINE.split(text)
+    lines = NEWLINE.split(text)
     n_lines = len(lines) - 1 if lines[-1] == "" else len(lines)  # a final newline ends a line, not starts one
     replaced: set[int] = set()
     attempted: set[int] = set()  # bounds the loop: each pass must fail on a line not tried before

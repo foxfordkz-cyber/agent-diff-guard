@@ -1,8 +1,9 @@
 """Unified diff -> list of FileDiff with post-image line numbers of every added line.
 
 Accepts ``git diff`` output (with or without ``diff --git`` headers, ``index`` lines, ``a/``/``b/``
-prefixes) and plain ``diff -u`` output. CRLF input and Windows ``\\`` separators are normalised to
-POSIX here, at the entry point, so every later stage sees ``dir/file.py``.
+prefixes, or the prefixes ``diff.noprefix`` and ``diff.mnemonicPrefix`` produce) and plain
+``diff -u`` output. CRLF input and Windows ``\\`` separators are normalised to POSIX here, at the
+entry point, so every later stage sees ``dir/file.py``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,9 @@ from typing import Literal
 Status = Literal["added", "modified", "deleted", "renamed"]
 
 HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+# What git counts as a line end, once a CRLF is normalised. Not str.splitlines(), which also breaks
+# at form feeds and U+2028 and would shift every line number after one.
+_LINE_END = re.compile(r"\r?\n")
 _ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 
 
@@ -49,7 +53,9 @@ class FileDiff:
         """The base version, rebuilt from the post-image and the hunks. None for an added file."""
         if self.status == "added":
             return None
-        lines = post.splitlines()
+        lines = _LINE_END.split(post)
+        if lines[-1] == "":  # a final newline ends a line, it does not start one
+            lines.pop()
         out: list[str] = []
         pos = 0
         for h in self.hunks:
@@ -89,14 +95,29 @@ def _clean_path(raw: str, prefix: str) -> str | None:
     return path.removeprefix("./")
 
 
-def _split_git_header(rest: str) -> tuple[str | None, str | None]:
+def _header_prefixes(rest: str) -> tuple[str, str] | None:
+    """The path prefixes in a `diff --git` line: 'a/x b/x' -> ('a/', 'b/'), 'c/x w/x' -> ('c/', 'w/')
+    (diff.mnemonicPrefix), 'b/x b/x' -> ('', '') (diff.noprefix, so b/ is a real directory).
+    None when the two paths differ: a rename, whose `rename from/to` lines carry no prefix."""
+    half = len(rest) // 2
+    if rest[half : half + 1] != " ":
+        return None
+    old, new = _unquote(rest[:half]), _unquote(rest[half + 1 :])
+    if old == new:
+        return "", ""
+    if old[1:2] == new[1:2] == "/" and old[2:] == new[2:]:
+        return old[:2], new[:2]
+    return None
+
+
+def _split_git_header(rest: str, prefixes: tuple[str, str] | None) -> tuple[str | None, str | None]:
     """'a/x b/x' -> ('x', 'x'). Only used when ---/+++ lines are absent (binary, mode-only)."""
+    if prefixes is not None:  # unambiguous when old and new path are equal
+        half = len(rest) // 2
+        return _clean_path(rest[:half], prefixes[0]), _clean_path(rest[half + 1 :], prefixes[1])
     if rest.startswith('"'):
         end = rest.index('"', 1)
         return _clean_path(rest[: end + 1], "a/"), _clean_path(rest[end + 2 :], "b/")
-    half = len(rest) // 2
-    if rest[half : half + 1] == " ":  # unambiguous when old and new path are equal
-        return _clean_path(rest[:half], "a/"), _clean_path(rest[half + 1 :], "b/")
     old, _, new = rest.partition(" b/")
     return _clean_path(old, "a/"), _clean_path("b/" + new, "b/")
 
@@ -107,6 +128,8 @@ class _Builder:
     new_path: str | None = None
     status: Status = "modified"
     binary: bool = False
+    prefixes: tuple[str, str] = ("a/", "b/")
+    paths_known: bool = False  # `rename from/to` and `copy from/to` name the paths without a prefix
     hunks: list[Hunk] = field(default_factory=list)
 
     def build(self) -> FileDiff | None:
@@ -136,13 +159,17 @@ def parse_unified_diff(text: str) -> list[FileDiff]:
         if line.startswith("diff --git "):
             flush()
             cur = _Builder()
-            cur.old_path, cur.new_path = _split_git_header(line[len("diff --git ") :])
+            header = line[len("diff --git ") :]
+            prefixes = _header_prefixes(header)
+            cur.old_path, cur.new_path = _split_git_header(header, prefixes)
+            cur.prefixes = prefixes or cur.prefixes
         elif line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
             if cur is None or cur.hunks:  # plain `diff -u`: no git header starts the file
                 flush()
                 cur = _Builder()
-            cur.old_path = _clean_path(line[4:], "a/")
-            cur.new_path = _clean_path(lines[i + 1][4:], "b/")
+            if not cur.paths_known:
+                cur.old_path = _clean_path(line[4:], cur.prefixes[0])
+                cur.new_path = _clean_path(lines[i + 1][4:], cur.prefixes[1])
             i += 1
         elif cur is None:
             pass  # preamble (commit message, `git format-patch` headers)
@@ -155,6 +182,7 @@ def parse_unified_diff(text: str) -> list[FileDiff]:
             cur.status = "renamed" if line.startswith("rename") else "added"
         elif line.startswith(("rename to ", "copy to ")):
             cur.new_path = _clean_path(line.split(" ", 2)[2], "")
+            cur.paths_known = True
         elif line.startswith(("Binary files ", "GIT binary patch")):
             cur.binary = True
         elif m := HUNK_HEADER.match(line):
