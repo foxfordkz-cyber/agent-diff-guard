@@ -127,6 +127,40 @@ def expected_gate(findings: list[Finding], parse_issues: list[ParseIssue], fail_
     return "warn" if findings or parse_issues else "pass"
 
 
+Outcome = Literal["confirmed", "rejected", "uncertain", "unverified"]
+StopReason = Literal["max_calls", "token_budget", "cost_budget", "overrun"]
+
+
+class VerificationRecord(BaseModel):
+    """What the LLM verifier did with one eligible finding."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    fingerprint: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    verdict: Outcome
+    original_severity: Severity
+    note: Annotated[str, Field(max_length=500)] = ""
+
+
+class Verification(BaseModel):
+    """Present only when `adg scan --llm` ran. Token counts are what the provider reported."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: str
+    model: str
+    calls: Annotated[int, Field(ge=0)]
+    input_tokens: Annotated[int, Field(ge=0)]
+    output_tokens: Annotated[int, Field(ge=0)]
+    cost_usd: Annotated[float, Field(ge=0)] | None = None
+    max_tokens: Annotated[int, Field(ge=0)]
+    max_calls: Annotated[int, Field(ge=0)]
+    max_cost_usd: Annotated[float, Field(ge=0)] | None = None
+    stopped: list[StopReason] = Field(default_factory=list)
+    dropped_verdicts: Annotated[int, Field(ge=0)] = 0
+    records: list[VerificationRecord] = Field(default_factory=list)
+
+
 class AuditReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -137,6 +171,7 @@ class AuditReport(BaseModel):
     parse_issues: list[ParseIssue] = Field(default_factory=list)
     fail_on: Severity = Severity.HIGH
     gate: Gate
+    verification: Verification | None = None
 
     @model_validator(mode="after")
     def _gate_consistent(self) -> AuditReport:

@@ -9,10 +9,11 @@ import argparse
 import json
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 from agent_diff_guard import __version__
-from agent_diff_guard.diff_parser import DiffParseError
+from agent_diff_guard.diff_parser import DiffParseError, parse_unified_diff
 from agent_diff_guard.engine import DirSource, scan
 from agent_diff_guard.evaluate import render_table, run
 from agent_diff_guard.gitdiff import merge_base_diff
@@ -26,6 +27,16 @@ def _render_text(report: AuditReport) -> str:
         for f in report.findings
     ]
     lines += [f"{p.path}: not analysed ({p.message})" for p in report.parse_issues]
+    v = report.verification
+    if v is not None:
+        verdicts = Counter(r.verdict for r in v.records)
+        cost = f", ${v.cost_usd:.4f}" if v.cost_usd is not None else ""
+        tokens = v.input_tokens + v.output_tokens
+        lines.append(
+            f"llm verifier ({v.provider} {v.model}): {v.calls} call(s), {tokens} tokens{cost}; "
+            + ", ".join(f"{k} {n}" for k, n in sorted(verdicts.items()))
+            + (f"; stopped by {', '.join(v.stopped)}" if v.stopped else "")
+        )
     lines.append(
         f"findings: {len(report.findings)}, files scanned: {len(report.files_scanned)}, "
         f"gate: {report.gate.upper()} (fail-on: {report.fail_on.value})"
@@ -41,7 +52,13 @@ def _scan(args: argparse.Namespace) -> int:
             diff_text = raw.decode("utf-8", errors="replace")
         else:
             diff_text = merge_base_diff(root, args.base)
-        report = scan(diff_text, DirSource(root), fail_on=Severity(args.fail_on))
+        source = DirSource(root)
+        report = scan(diff_text, source, fail_on=Severity(args.fail_on))
+        if args.llm:
+            report = _verify(args, report, source, diff_text)
+    except ImportError:
+        print('adg: the anthropic verifier needs the extra: pip install "agent-diff-guard[llm]"', file=sys.stderr)
+        return 2
     except (DiffParseError, ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"adg: {exc}", file=sys.stderr)
         return 2
@@ -56,6 +73,21 @@ def _scan(args: argparse.Namespace) -> int:
     else:
         print(out)
     return 1 if report.gate == "fail" else 0
+
+
+def _verify(args: argparse.Namespace, report: AuditReport, source: DirSource, diff_text: str) -> AuditReport:
+    from agent_diff_guard.verify import Budget, default_token_budget, prices_from_env, verifier_from_env, verify_report
+
+    verifier = verifier_from_env()
+    added = sum(len(fd.added_lines) for fd in parse_unified_diff(diff_text))
+    budget = Budget(
+        max_tokens=args.llm_max_tokens if args.llm_max_tokens is not None else default_token_budget(added),
+        max_calls=args.llm_max_calls,
+        max_cost_usd=args.llm_max_cost_usd,
+        prices=prices_from_env(),
+    )
+    files = {f.location.path: source.read(f.location.path) for f in report.findings}
+    return verify_report(report, files, verifier, budget)
 
 
 def _eval(args: argparse.Namespace) -> int:
@@ -86,6 +118,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--format", choices=("text", "json", "sarif"), default="text")
     p.add_argument("--output", metavar="FILE")
     p.add_argument("--fail-on", choices=[s.value for s in Severity if s != Severity.INFO], default="high")
+    llm = p.add_argument_group("LLM verifier (ADG_LLM_PROVIDER=mock|anthropic; can only confirm or downgrade)")
+    llm.add_argument("--llm", action="store_true", help="ask the verifier about uncertain findings")
+    llm.add_argument(
+        "--llm-max-tokens", type=int, metavar="N", help="token budget (default: 6000 + 25 per added line, max 80000)"
+    )
+    llm.add_argument("--llm-max-calls", type=int, default=8, metavar="N", help="call cap (default: 8)")
+    llm.add_argument(
+        "--llm-max-cost-usd",
+        type=float,
+        metavar="USD",
+        help="cost cap; needs ADG_LLM_PRICE_INPUT_PER_MTOK and ADG_LLM_PRICE_OUTPUT_PER_MTOK",
+    )
     p.set_defaults(func=_scan)
 
     e = sub.add_parser("eval", help="score the rules on a labelled dataset")

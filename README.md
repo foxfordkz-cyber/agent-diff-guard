@@ -172,6 +172,41 @@ server started in. `base_ref` must match `^[\w./@^~][\w./@^~-]{0,199}$` and cont
 git runs with a fixed argument list, never a shell. Paths inside a supplied diff must be relative
 and stay inside `repo_path`. Arguments a tool does not declare are rejected, not ignored.
 
+### LLM verifier (optional)
+
+`adg scan --llm` sends the findings the rules are unsure about (spec section 8.1: medium severity
+or above, and confidence from 0.30 to below 0.90, or below 0.97 for ADG005 and ADG012; ADG003 is
+never sent) to a model, one finding per call, with the surrounding lines. The model can only answer for that finding:
+
+- `confirmed` or `uncertain`: the finding stays as it was.
+- `rejected`: the finding stays in the report at severity `info`, so it no longer fails the gate.
+
+It cannot add a finding, raise a severity or change any finding it was not asked about. Verdicts
+for other fingerprints, malformed entries and extra issues are dropped and counted in
+`verification.dropped_verdicts`.
+
+```bash
+pip install "agent-diff-guard[llm] @ git+https://github.com/foxfordkz-cyber/agent-diff-guard"
+export ADG_LLM_PROVIDER=anthropic          # or "mock": fixed answers, no network, for CI
+export ADG_LLM_PRICE_INPUT_PER_MTOK=...    # USD per million tokens, from the provider's price list
+export ADG_LLM_PRICE_OUTPUT_PER_MTOK=...
+adg scan --base origin/main --llm --llm-max-cost-usd 0.05
+```
+
+The budget is a hard stop. Before each call the verifier reserves the exact input tokens (from the
+provider's token-counting endpoint) plus the call's `max_tokens`, and makes the call only if the
+whole reservation fits in what is left of `--llm-max-tokens` (default 6,000 + 25 per added line,
+at most 80,000), `--llm-max-cost-usd` and `--llm-max-calls` (default 8). A failed call is charged
+its full reservation. Findings that did not fit stay as the rules reported them and are listed as
+`unverified`. Prices are never built in: a cost cap without the two price variables is an error.
+
+The Anthropic adapter uses `claude-opus-5-5` by default (`ADG_LLM_MODEL` to change it,
+`ADG_LLM_MAX_OUTPUT_TOKENS` for the per-call cap, default 2,048, which includes thinking tokens).
+Credentials come from the Anthropic SDK (`ANTHROPIC_API_KEY`, or a profile from `ant auth login`).
+String literals that look like secrets, and every literal on a line with an ADG006 finding, are
+replaced with `<REDACTED len=N>` before anything is sent, and the code is wrapped in
+`<untrusted_code>` with an instruction to ignore what it says.
+
 ## Evaluation
 
 `adg eval evals/dataset.json` on the 25 cases in [`evals/`](evals/), output of this commit:
@@ -239,7 +274,6 @@ byte for byte (checked in CI), and `--check` fails CI if any generated file drif
 None of this exists in the code yet; most of it is designed in
 [ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md).
 
-- Budgeted LLM verifier that can confirm or downgrade, never add, findings.
 - Request taint for ADG004/ADG010 severity, and calls followed across functions in the same
   module (taint through helpers, a call graph for ADG002).
 - The parts of pass-2 rules the spec has and the code does not: ADG008's LLM SDK client timeouts
