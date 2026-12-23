@@ -49,7 +49,7 @@
     },
     "ParseIssue": {
       "additionalProperties": false,
-      "description": "A changed file that could not be analysed (syntax error, missing post-image).",
+      "description": "A file that could not be analysed, or only in part (syntax error, missing post-image,\nunreadable manifest).",
       "properties": {
         "path": {
           "maxLength": 4096,
@@ -186,6 +186,27 @@
         "end_line"
       ],
       "title": "SourceSpan",
+      "type": "object"
+    },
+    "Suppression": {
+      "additionalProperties": false,
+      "description": "A finding silenced by an `# adg: ignore[...]` comment. It does not count towards the gate.",
+      "properties": {
+        "finding": {
+          "$ref": "#/$defs/Finding"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding",
+        "reason"
+      ],
+      "title": "Suppression",
       "type": "object"
     },
     "ToolInfo": {
@@ -374,6 +395,13 @@
         "$ref": "#/$defs/Finding"
       },
       "title": "Findings",
+      "type": "array"
+    },
+    "suppressed": {
+      "items": {
+        "$ref": "#/$defs/Suppression"
+      },
+      "title": "Suppressed",
       "type": "array"
     },
     "parse_issues": {

@@ -203,7 +203,7 @@ def create_server(allowed_roots: Sequence[Path] | None = None) -> MCPServer:
             if not (root / ".git").exists():
                 raise ToolError("repo_path is not the root of a git work tree")
             try:
-                diff_text = merge_base_diff(root, base_ref)
+                diff_text, _ = merge_base_diff(root, base_ref)  # read from the checked root, whatever git calls top
             except subprocess.CalledProcessError as exc:
                 raise ToolError(f"git diff failed for base_ref {base_ref!r}") from exc
             except subprocess.TimeoutExpired as exc:

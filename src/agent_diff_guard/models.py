@@ -101,8 +101,18 @@ class Finding(BaseModel):
         return hashlib.sha256(key.encode()).hexdigest()[:32]
 
 
+class Suppression(BaseModel):
+    """A finding silenced by an `# adg: ignore[...]` comment. It does not count towards the gate."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    finding: Finding
+    reason: Annotated[str, Field(min_length=1, max_length=500)]
+
+
 class ParseIssue(BaseModel):
-    """A changed file that could not be analysed (syntax error, missing post-image)."""
+    """A file that could not be analysed, or only in part (syntax error, missing post-image,
+    unreadable manifest)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -168,6 +178,7 @@ class AuditReport(BaseModel):
     tool: ToolInfo
     files_scanned: list[RelPath]
     findings: list[Finding]
+    suppressed: list[Suppression] = Field(default_factory=list)
     parse_issues: list[ParseIssue] = Field(default_factory=list)
     fail_on: Severity = Severity.HIGH
     gate: Gate

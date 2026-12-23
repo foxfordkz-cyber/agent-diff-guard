@@ -26,7 +26,12 @@ def _render_text(report: AuditReport) -> str:
         f"{f.location.path}:{f.location.start_line}  {f.rule_id.value} {f.severity.value:<8} {f.message}"
         for f in report.findings
     ]
-    lines += [f"{p.path}: not analysed ({p.message})" for p in report.parse_issues]
+    for s in report.suppressed:
+        f = s.finding
+        lines.append(f"{f.location.path}:{f.location.start_line}  {f.rule_id.value} suppressed: {s.reason}")
+    for p in report.parse_issues:
+        how = "partly analysed" if p.path in report.files_scanned else "not analysed"
+        lines.append(f"{p.path}: {how} ({p.message})")
     v = report.verification
     if v is not None:
         verdicts = Counter(r.verdict for r in v.records)
@@ -37,8 +42,11 @@ def _render_text(report: AuditReport) -> str:
             + ", ".join(f"{k} {n}" for k, n in sorted(verdicts.items()))
             + (f"; stopped by {', '.join(v.stopped)}" if v.stopped else "")
         )
+    counts = f"findings: {len(report.findings)}, "
+    if report.suppressed:
+        counts += f"suppressed: {len(report.suppressed)}, "
     lines.append(
-        f"findings: {len(report.findings)}, files scanned: {len(report.files_scanned)}, "
+        f"{counts}files scanned: {len(report.files_scanned)}, "
         f"gate: {report.gate.upper()} (fail-on: {report.fail_on.value})"
     )
     return "\n".join(lines)
@@ -51,13 +59,16 @@ def _scan(args: argparse.Namespace) -> int:
             raw = sys.stdin.buffer.read() if args.diff == "-" else Path(args.diff).read_bytes()
             diff_text = raw.decode("utf-8", errors="replace")
         else:
-            diff_text = merge_base_diff(root, args.base)
+            diff_text, root = merge_base_diff(root, args.base)
         source = DirSource(root)
         report = scan(diff_text, source, fail_on=Severity(args.fail_on))
         if args.llm:
             report = _verify(args, report, source, diff_text)
     except ImportError:
         print('adg: the anthropic verifier needs the extra: pip install "agent-diff-guard[llm]"', file=sys.stderr)
+        return 2
+    except subprocess.CalledProcessError as exc:
+        print(f"adg: {(exc.stderr or str(exc)).strip()}", file=sys.stderr)
         return 2
     except (DiffParseError, ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"adg: {exc}", file=sys.stderr)

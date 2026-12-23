@@ -16,8 +16,8 @@ some narrower than the spec (each row below says how). Everything under
 
 ```console
 $ adg scan --base origin/main
-reports/api.py:1  ADG003 high     `reportlab_charts_pro` is not in the standard library, not a first-party package and not provided by any dependency declared in pyproject.toml or requirements*.txt (possibly a hallucinated package).
-reports/api.py:14  ADG004 high     SQL built from non-constant `team`: pass values as bound parameters (origin not traced in this version).
+reports/api.py:1  ADG003 high     `reportlab_charts_pro` is not in the standard library, not a first-party package and not provided by any dependency declared in pyproject.toml, requirements*.txt or another manifest (possibly a hallucinated package).
+reports/api.py:14  ADG004 high     SQL built from non-constant `team`: pass values as bound parameters (origin not traced).
 reports/api.py:15  ADG002 high     `requests.get` blocks the event loop inside `async def team_report`: use an async client or `await asyncio.to_thread(...)`.
 reports/api.py:15  ADG008 medium   `requests.get` has no `timeout=`, and requests never times out by default.
 reports/api.py:19  ADG001 medium   `except Exception` swallows every error silently: log it, re-raise, or catch a narrower type.
@@ -37,24 +37,31 @@ good code, and what it misses. SARIF results link to that page (`helpUri`).
 |---|---|---|---|
 | ADG001 | silent-exception-swallow | `except:`, `except Exception`/`BaseException` (or a tuple holding one) whose body is only `pass`, `...`, `continue` or `break`; `contextlib.suppress(Exception)` with import aliases resolved. High for bare/`BaseException`, else medium. | Narrow types (`except KeyError: pass`); handlers that log, re-raise, return, assign or call anything. |
 | ADG002 | blocking-io-in-async | Inside an `async def` body: `requests.*`, sync `httpx.*` functions, `urllib.request.urlopen`, `subprocess.run/call/check_*`, `os.system/popen`, `socket.create_connection`, `time.sleep` (low for `sleep(0)`), `open()` and `Path(...).read_text/...` (medium). Aliases (`import requests as rq`, `from subprocess import run as sh`) are resolved. | Awaited calls; functions passed to `asyncio.to_thread`; nested sync `def`s. **Not** blocking helpers called from the coroutine (no call graph yet). |
-| ADG003 | unresolvable-import | Absolute imports whose top-level module is not stdlib (`sys.stdlib_module_names`), not a package in the repo (root or `src/`), and not provided by a dependency in `pyproject.toml` (`[project]`, optional deps, PEP 735 groups, Poetry) or `requirements*.txt`, using PEP 503 names and a table of known mismatches (`yaml`→`PyYAML`, `jwt`→`PyJWT`, …). A dependency added in the same diff counts. | Relative imports; `__future__`; imports under `if TYPE_CHECKING:` or in a `try` that catches `ImportError`; repositories with no manifest at all. No PyPI lookup, so "undeclared" and "does not exist" are not told apart. |
-| ADG004 | sql-injection-string-built-query | First argument of `.execute/.executemany/.executescript/.exec_driver_sql/.raw`, `sqlalchemy.text`, `pandas.read_sql*` that is an f-string, `%`-format, `.format()` or `+` splicing a non-constant value, directly or through the last `name = ...` above the call in the same function. | Parameterised queries; f-strings of literals or module `UPPER_CASE` string constants. **Not** `q += value` or values that flow through other calls. No request taint yet, so every hit is severity high, confidence 0.6. |
+| ADG003 | unresolvable-import | Absolute imports whose top-level module is not stdlib, not in the repository (looked up next to the file and in every directory above it, so monorepos work) and not provided by a dependency declared in `pyproject.toml`, `setup.py` (parsed, not run), `setup.cfg`, `tox.ini`, `Pipfile`, `environment.yml`, requirements files or the file's own `# /// script` block. Names are compared per PEP 503 with a table of known mismatches (`yaml`→`PyYAML`, …). A dependency added in the same diff counts. High for an unknown name ("possibly a hallucinated package") and for a well-known package the module needs to load; medium when imported lazily; low in tests and when only the lockfile has it. | Relative and optional imports (`TYPE_CHECKING`, platform checks, a `try` that catches `ImportError`, `importorskip`); repositories with no manifest, or whose dependencies are computed. No PyPI lookup: a real package missing from the built-in list of well-known names is reported like an unknown one. |
+| ADG004 | sql-injection-string-built-query | First argument of `.execute/.executemany/.executescript/.exec_driver_sql/.raw`, `sqlalchemy.text`, `pandas.read_sql*` that is an f-string, `%`-format, `.format()` or `+` splicing a non-constant value, directly or through the last `name = ...` above the call in the same function. High; medium when only a table or other name from an attribute or constant is spliced in (`{self.table}`), since a name cannot be a bound parameter. | Parameterised queries; literals, constants, local variables that only hold them, and numbers; text without any SQL word (`runner.execute(f"install {x}")`). **Not** `q += value` or values that flow through other calls. No request taint yet, so confidence is 0.6. |
 | ADG005 | ssrf-unvalidated-url | In a request handler (FastAPI/Flask route, FastAPI dependency, Django view): a value from a handler parameter or the request object (`request.args`, `await request.json()`, …) that reaches the URL argument of `requests`/`httpx` functions, `requests.Session`/`httpx.Client`/`aiohttp.ClientSession`/`urllib3.PoolManager` methods or `urllib.request.urlopen/Request`, through f-strings, `+`, `join`, containers and calls. `pydantic.HttpUrl` is not a check. High, confidence 0.75; the message says when redirects are enabled and when the response goes back to the caller. | URLs whose literal prefix fixes the host (`f"https://api.example.com/{id}"`, a module constant `API = "https://…"`); relative paths on a client with a constant `base_url`; a URL whose `urlsplit/urlparse(u).hostname` or `httpx.URL(u).host` is checked against a module-level literal allowlist, before the call with a `raise`/`return` or around it; parameters typed `int`/`bool`/`UUID`/`Literal`/enum or injected with `Depends`. **Not** URLs that pass through module state or another function's parameters, `ipaddress` checks, or the spec's configurable validators. A validator in another function looks like any call, so its result stays tainted (a false positive). |
-| ADG006 | hardcoded-secret | String literals of ≥ 16 characters and ≥ 3.5 bits/char entropy assigned to a name, keyword, dict key or `os.getenv`/`os.environ.get` default whose name matches `secret|token|api_key|password|private_key|access_key|client_secret`; AWS/GitHub/Slack token prefixes and private-key headers anywhere. The value is redacted from snippets and fingerprints. | Placeholders (`your-…`, `changeme`, `${…}`, `<…>`), URLs and paths, names ending `_url/_path/_file/_name/_header/_field`, hash/digest names. `.env` files are not scanned (only `.py`). |
+| ADG006 | hardcoded-secret | String literals of ≥ 16 characters and ≥ 3.5 bits/char entropy assigned to a name, keyword, dict key or `os.getenv`/`os.environ.get` default whose name matches `secret`, `token`, `api_key`, `password`, `private_key`, `access_key` or `client_secret`; keys with the shape of AWS, GitHub, GitLab, Slack, Anthropic, OpenAI, Stripe, Google, Hugging Face or npm, and private keys with a body, anywhere. Critical; in tests only a vendor's key is, the rest is medium. The value is blanked in the snippets of every rule and is not in the fingerprint. | Placeholders and values that say they are made up (`your-…`, `changeme`, `fake-…`, `${…}`), public keys (`phc_…`, `pk_live_…`), URLs and paths, names ending `_url/_path/_file/_name/_header/_field`, hash/digest names, words in tests. `.env` files are not scanned (only `.py`). |
 | ADG007 | orm-query-in-loop | Inside a `for` loop or comprehension: a Django query (`Model.objects…` with `get/first/count/exists/…`, related `*_set` managers, a queryset iterated or passed to `list()` in the loop) or a SQLAlchemy session call (`execute/scalars/scalar/get/query`) that uses the loop variable or a value derived from it. High when a request handler loops over an unbounded `.all()`, else medium. | Queries batched with `__in=` / `.in_()`; queries that do not depend on the loop variable; loops over a literal of at most 5 items. **Not** lazy relationship access (`order.customer.name`), which needs model metadata. |
 | ADG008 | unbounded-external-call | High: tenacity `@retry`, `Retrying`, `AsyncRetrying` without `stop=` or with `stop=stop_never`; `backoff.on_exception/on_predicate` without `max_tries`/`max_time`; a `while True` loop with an external call (HTTP, subprocess, socket, database or SDK client) inside a `try` whose handler swallows the error, with no attempt counter or clock deadline compared in the loop. Medium: `requests` functions and `Session` methods without `timeout=` or with `timeout=None`; `httpx` with an explicit `timeout=None`; `urllib.request.urlopen` without a timeout; `subprocess.run/call/check_call/check_output` without `timeout=`; `psycopg`/`psycopg2.connect` without `connect_timeout`. Diff rule, medium: the change removes an explicit `timeout=`, `connect_timeout=`, `stop=`, `max_tries=` or `max_time=` from a call that had it in the base version, even where the library has a default. | Calls that forward `**kwargs`; `httpx` with no timeout argument (5 s default); a DSN that is not a literal. **Not built:** the spec's LLM SDK client check (`OpenAI()`/`Anthropic()` without `timeout=`) and `max_retries` above 5. **Not** a timeout parameter whose default is `None` (`requests.get(url, timeout=timeout)` looks bounded). |
-| ADG009 | mutable-default-or-shared-state | A mutable default (`[]`, `{}`, `set()`, `list()`, `dict()`, `defaultdict()`, `deque()`, …) on a line the diff adds: high when the function mutates or returns it, else medium. A request handler that writes module-level mutable state (`CACHE[k] = v`, `SEEN.add(x)`) or a `global` name: medium. | Defaults on signatures the diff does not touch; `None` and tuple defaults. **Not** writes made through a helper function the handler calls. |
-| ADG010 | unsafe-deserialization-or-eval | `pickle/dill/marshal/jsonpickle/shelve` loads, `pandas.read_pickle`, `yaml.load` without a safe loader (`FullLoader` counts as unsafe), `yaml.unsafe_load/full_load`, `eval/exec` of a non-literal, `torch.load(weights_only=False)`, `numpy.load(allow_pickle=True)`. Severity high (origin not traced). | `yaml.safe_load`, `yaml.load(..., Loader=SafeLoader/CSafeLoader/BaseLoader)`, `ast.literal_eval`, `json.loads`, `eval("1 + 1")`. |
-| ADG011 | dead-or-shadowed-code | A function or class defined again later in the same block (high when a stub replaces a real body, else medium); a function annotated to return a value whose body is empty; a method that overrides a same-module base-class method with `raise NotImplementedError` (both medium); the first statement after `return`/`raise`/`continue`/`break`/`sys.exit()`, and the body of `if False:`/`while False:` (medium if it calls something, else low). | `@overload`, `@abstractmethod`, methods of `ABC`/`Protocol` classes, property setters and `singledispatch` registrations; alternatives in `try`/`except` or `if`/`else`; `-> None` and `Optional` stubs; the `return` + `yield` generator idiom. **Not** code after an `if`/`else` whose branches both return (no control-flow graph). |
+| ADG009 | mutable-default-or-shared-state | A mutable default (`[]`, `{}`, `set()`, `list()`, `dict()`, `defaultdict()`, `deque()`, …) on a line the diff adds: high when the function mutates or returns it, else medium. A request handler that writes module-level mutable state (`CACHE[k] = v`, `SEEN.add(x)`) or a `global` name: medium. | Defaults on signatures the diff does not touch; `None` and tuple defaults; FastAPI route and dependency defaults, which are copied per request. **Not** writes made through a helper function the handler calls. |
+| ADG010 | unsafe-deserialization-or-eval | `pickle/dill/marshal/jsonpickle/shelve` loads, `pandas.read_pickle`, `yaml.load` without a safe loader (`FullLoader` counts as unsafe), `yaml.unsafe_load/full_load`, `eval/exec` of a non-literal, `torch.load(weights_only=False)`, `numpy.load(allow_pickle=True)`. High (origin not traced); medium for a YAML loader the project defines in another file. | `yaml.safe_load`, safe loaders and classes built on them, `ast.literal_eval`, `json.loads`, `eval("1 + 1")`, `pickle.loads(pickle.dumps(x))`, `exec` in `setup.py`; test code, except `yaml.load` without a loader. |
+| ADG011 | dead-or-shadowed-code | A function or class defined again later in the same block (high when a stub replaces a real body, else medium); a function annotated to return a value whose body is empty; a method that replaces a working or abstract same-module base-class method with `raise NotImplementedError` (both medium); the first statement after `return`/`raise`/`continue`/`break`/`sys.exit()`, and the body of `if False:`/`while False:` (medium if it calls something, else low). | `@overload`, `@abstractmethod`, methods of `ABC`/`Protocol` classes, declarations under `TYPE_CHECKING`, property setters and `singledispatch`; functions a decorator registers (`@mcp.tool(...)`, `@app.get(...)`, but not Flask views); a `NotImplementedError` whose message explains the refusal; empty functions in tests; alternatives in `try`/`except` or `if`/`else`; `-> None` and `Optional` stubs; `yield` after `return` or `if False:`. **Not** code after an `if`/`else` whose branches both return (no control-flow graph). |
 | ADG012 | prompt-injection-sink | Request input, HTTP response bodies or vector-store results (`similarity_search*`, `get_relevant_documents`) that reach `system=` of `*.messages.create/stream`, a `system`/`developer` message in `*.chat.completions.create/parse/stream` (inline or in a list assigned above the call), `instructions=` of `*.responses.create`, any `system_instruction=`, LangChain `SystemMessage` or a `("system", …)` tuple in `ChatPromptTemplate.from_messages`. High; critical when the same call passes `tools=`. Confidence 0.75. | Literals and module constants, values through `int()`/`len()` and the like, `Literal`/enum parameters, outside text in `user` messages. **Not** message lists built with `.append()`, tool or MCP `description=` strings, or the spec's configurable sources. Sinks are matched by call shape (`.messages.create`), not by client type. |
 
 Shared behaviour:
 
 - **Diff-scoped.** A finding is reported only when the code it points at overlaps a `+` line.
   Pre-existing problems in unchanged code are out of scope (eval case `c22`).
+- **Suppression.** `# adg: ignore[ADG004] reason="column comes from an enum"` on the reported line, or
+  alone on the line above it. Several rules are separated by commas. The reason is required: without
+  one the comment does nothing. Suppressed findings do not count for the gate; they are listed in the
+  text output and in `suppressed` of the JSON, and are left out of SARIF.
+- **Test code** (`tests/`, `test_*.py`, `conftest.py`, …) is one severity level milder. ADG003 and
+  ADG006 set their own levels there, and ADG010 mostly skips it (see the table).
 - **Robust input.** `git diff` with renames, deletions, binary files, mode-only changes, quoted
   and non-ASCII paths, `\ No newline at end of file`, plain `diff -u`, CRLF input and Windows `\`
-  separators. A hunk whose line count does not match its header is an error (exit 2), never a guess.
+  separators. `adg scan --base` does not depend on the user's git config (`diff.noprefix`,
+  `diff.mnemonicPrefix`, …), and `--root` can be a subdirectory. A hunk whose line count does not match its header is an error (exit 2), never a guess.
 - **Taint (ADG005, ADG012).** [`taint.py`](src/agent_diff_guard/taint.py) follows values inside one
   function at a time: request-handler parameters and the request object are sources, and taint
   passes through assignments, f-strings, `+`, `.format()`, `join`, containers, attributes and any
@@ -71,7 +78,8 @@ Shared behaviour:
   finding whose code includes a skipped line is dropped. A file that `ast` parses never goes
   through this path (tested on every eval post-image and this repository's sources). After an
   unterminated triple-quoted string nothing below it is checked. If a file still cannot be parsed,
-  it is a `parse_issues` entry and the other files are still checked.
+  it is a `parse_issues` entry and the other files are still checked. So is a manifest that is not
+  valid TOML, and a file nested too deeply for Python's own parser.
 - **Output**: text, JSON (`AuditReport`, a Pydantic v2 model; schema in
   [`schemas/audit_report.schema.json`](schemas/audit_report.schema.json)) or SARIF 2.1.0 for GitHub
   code scanning, with CWE tags, `security-severity`, 1-based code-point columns and a
@@ -244,7 +252,7 @@ and fetched by another, a system message added with `.append()`, …).
 
 ### Accuracy on real agent PRs
 
-The only accuracy figure for this project comes from [`evals/real/`](evals/real/): 20 public PRs
+The only evaluation on code written by agents is [`evals/real/`](evals/real/): 20 public PRs
 written by Copilot, Devin, Claude Code, Cursor and Codex, chosen by a rule fixed in advance, every
 added line read and labelled by hand.
 
@@ -254,8 +262,35 @@ added line read and labelled by hand.
   uncertain ones (95% interval 0.02 to 0.44).
 - 10 of the 12 rules had nothing to find in this sample.
 
+These numbers are for commit `d290432`. The rules have changed since (see below), and the scan has not
+been repeated.
+
 With one finding the sample cannot tell a good detector from a lucky one. Labels, SHAs, the
 selection rule and a script that re-runs the scan are in [`evals/real/`](evals/real/README.md).
+
+### Precision on published packages
+
+[`evals/corpus/`](evals/corpus/README.md) scans 76 pinned PyPI packages (6.3 million lines) as if one
+pull request had added each of them, and scores a random sample of up to 10 findings per rule that was
+labelled by hand. The labelled packages were chosen before anyone saw a finding in them.
+
+| Findings in the last sample, `held_out` | |
+|---|---|
+| Correct: the message is true and its advice can be followed | 48 of 87 (0.55, 95% interval 0.45 to 0.65) |
+| Correct, of those that would fail the default gate | 7 of 17 (0.41, 95% interval 0.22 to 0.64) |
+| Worth a change in review | 14 of 87 |
+
+It splits by rule: ADG001, ADG002, ADG008 and ADG009 were right 40 times of 40; ADG003 3 of 6, ADG004
+2 of 10, ADG006 0 of 10, ADG007 0 of 1, ADG010 2 of 10 and ADG011 1 of 10. The false-positive classes this
+sample showed have been fixed since (31 of its findings are gone, one of them a correct one), but
+**the rules have not been measured on unseen code after those fixes**. Until they are, expect false
+alarms from the second group, above all from ADG003 and ADG004, which can fail the gate.
+`--fail-on critical` leaves only the hard-coded keys (ADG006) and prompt injection into calls with
+tools (ADG012).
+
+These packages are mature code written mostly by people, so the sample says nothing about recall, or
+about how often agents make these mistakes. The labels come from one reader, an AI coding agent, and
+nobody has checked them.
 
 One check outside the eval set: `adg scan --base main` on this repository's own branches. On the
 pass-1 branch it found a false-positive class the 25 cases did not have (`from conftest import ...`
