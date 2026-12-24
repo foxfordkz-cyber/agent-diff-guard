@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 863 580" width="863" height="580">
+<title>Output of adg demo</title>
+<style>
+rect { fill: #1d1b26; stroke: #5b5670; }
+text { fill: #e9e4dc; font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+.added { fill: #a9c7ff; }
+.high { fill: #ff9d85; }
+.medium { fill: #f3c969; }
+.dim { fill: #b5afc4; }
+</style>
+<rect x="0.5" y="0.5" width="862" height="579" rx="8"/>
+<text x="20" y="34" xml:space="preserve" class="dim">$ adg demo</text>
+<text x="20" y="54" xml:space="preserve">A pull request adds these lines to app/reports.py (a made-up example that ships with adg):</text>
+<text x="20" y="94" xml:space="preserve" class="added">  10 + @router.get("/reports/{team}")</text>
+<text x="20" y="114" xml:space="preserve" class="added">  11 + async def team_report(team: str) -&gt; dict[str, object]:</text>
+<text x="20" y="134" xml:space="preserve" class="added">  12 +     session = get_session()</text>
+<text x="20" y="154" xml:space="preserve" class="added">  13 +     rows = session.execute(text(f"SELECT * FROM events WHERE team = '{team}'")).all()</text>
+<text x="20" y="174" xml:space="preserve" class="added">  14 +     try:</text>
+<text x="20" y="194" xml:space="preserve" class="added">  15 +         requests.post("https://hooks.example.com/opened", json={"team": team})</text>
+<text x="20" y="214" xml:space="preserve" class="added">  16 +     except Exception:</text>
+<text x="20" y="234" xml:space="preserve" class="added">  17 +         pass</text>
+<text x="20" y="254" xml:space="preserve" class="added">  18 +     return {"team": team, "rows": len(rows)}</text>
+<text x="20" y="294" xml:space="preserve">adg scan reports:</text>
+<text x="20" y="334" xml:space="preserve" class="high">app/reports.py:13  ADG004 high     SQL built from non-constant `team`: pass values as bound</text>
+<text x="20" y="354" xml:space="preserve" class="high">    parameters (origin not traced).</text>
+<text x="20" y="374" xml:space="preserve" class="high">app/reports.py:15  ADG002 high     `requests.post` blocks the event loop inside `async def</text>
+<text x="20" y="394" xml:space="preserve" class="high">    team_report`: use an async client or `await asyncio.to_thread(...)`.</text>
+<text x="20" y="414" xml:space="preserve" class="medium">app/reports.py:15  ADG008 medium   `requests.post` has no `timeout=`, and requests never times out</text>
+<text x="20" y="434" xml:space="preserve" class="medium">    by default.</text>
+<text x="20" y="454" xml:space="preserve" class="medium">app/reports.py:16  ADG001 medium   `except Exception` swallows every error silently: log it,</text>
+<text x="20" y="474" xml:space="preserve" class="medium">    re-raise, or catch a narrower type.</text>
+<text x="20" y="494" xml:space="preserve">findings: 4, files scanned: 1, gate: FAIL (fail-on: high)</text>
+<text x="20" y="534" xml:space="preserve">Exit code 1: a finding at or above --fail-on, which fails CI. 0 is none, 2 is bad input.</text>
+<text x="20" y="554" xml:space="preserve">To check your own branch, run in its repository: adg scan --base origin/main</text>
+</svg>

@@ -1,6 +1,6 @@
 """MCP server: lets a coding agent check its own diff before it opens a pull request.
 
-Built on the official MCP Python SDK 2.x (`pip install "agent-diff-guard[mcp]"`, which pulls
+Built on the official MCP Python SDK 2.x (the `[mcp]` extra, which pulls
 `mcp>=2.3,<3`). Run it with `adg mcp` (stdio). Three tools, all read-only and local:
 
 - ``scan_diff``: the rules on a repository's `git diff --merge-base <base_ref>`, or on a diff
