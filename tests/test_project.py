@@ -207,9 +207,9 @@ def test_a_plugin_tree_whose_first_python_files_lie_deep_is_first_party(repo: Re
 
 
 def test_distributions_whose_module_has_another_name(repo: Repo) -> None:
-    dists = ["openai-agents[litellm]>=0.19", "django-filter", "nvidia-ml-py", "zxing-cpp~=3.1"]
+    dists = ["openai-agents[litellm]>=0.19", "django-filter", "nvidia-ml-py", "zxing-cpp~=3.1", "toolz>=0.12"]
     pre = {"pyproject.toml": f'[project]\nname = "x"\ndependencies = {json.dumps(dists)}\n'}
-    code = "import agents\nimport django_filters\nimport pynvml\nimport zxingcpp\nimport zxing_turbo\n"
+    code = "import agents\nimport django_filters\nimport pynvml\nimport zxingcpp\nimport zxing_turbo\nimport tlz\n"
     assert undeclared(_scan(repo, {"app.py": code}, pre)) == {"zxing_turbo": Severity.HIGH}
 
 

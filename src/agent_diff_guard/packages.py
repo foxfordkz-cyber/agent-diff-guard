@@ -88,6 +88,7 @@ IMPORT_TO_DIST: dict[str, tuple[str, ...]] = {
     "sqlalchemy": ("alembic", "flask-sqlalchemy", "sqlmodel"),
     "starlette": ("fastapi",),
     "telegram": ("python-telegram-bot",),
+    "tlz": ("toolz", "cytoolz"),
     "tree_sitter": ("tree-sitter-",),
     "typing_extensions": ("pydantic", "fastapi", "sqlalchemy"),
     "umap": ("umap-learn",),
