@@ -14,7 +14,7 @@ That example is made up. This is a real pull request, written with Claude Code a
 ```console
 $ adg scan --base abc67abda0cedba47aaa151a5c3cd6bdb8d828e6
 dallinger/constraints.py:437  ADG008 medium   `subprocess.check_output` has no `timeout=`, so a child process that hangs blocks the caller forever.
-findings: 1, files scanned: 3, gate: WARN (fail-on: high)
+findings: 1, files scanned: 4, gate: WARN (fail-on: high)
 ```
 
 ## Try it on your branch
