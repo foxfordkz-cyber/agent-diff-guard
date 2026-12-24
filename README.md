@@ -57,17 +57,17 @@ The findings are in the job's log. To see them on the lines of the pull request,
 
 ## Before you rely on it
 
-- **Expect false alarms.** In the last labelled sample, from published packages, about half of the findings
-  were wrong, and the rules have not been measured on unseen code since they were corrected:
-  [numbers and method](#evaluation).
-- **It is not a proof.** It reads one function at a time and only the lines the diff adds, in `.py` files
-  only: [what it does not do](#what-it-does-not-do).
+- **Expect false alarms.** On 16 releases of public projects that the rules had not seen, 35 of 113 findings were
+  wrong, and 33 of the 62 that would fail a build. The two main causes are fixed since, but not measured on
+  new code: [numbers and method](#evaluation).
+- **It is not a proof.** It reads one function at a time and only what the diff changes, in `.py`
+  files only: [what it does not do](#what-it-does-not-do).
 - A finding you accept is switched off on its line, with a reason: [usage](#usage).
 
 ## Usage
 
 `adg` reads a unified diff, parses the changed Python files with CPython's `ast`, and reports only on lines
-the diff adds. It never imports or runs the code it checks. A scan is deterministic and local: no network
+the diff adds and on code whose protection it deletes. It never imports or runs the code it checks. A scan is deterministic and local: no network
 and no LLM, unless you turn on the [optional verifier](#llm-verifier).
 
 ```bash

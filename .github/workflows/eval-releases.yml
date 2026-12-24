@@ -4,8 +4,6 @@ name: eval-releases
 
 on:
   workflow_dispatch:
-  push:
-    branches: [eval/fresh-sample]
 
 permissions:
   contents: read
