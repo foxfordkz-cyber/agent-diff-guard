@@ -1,0 +1,25 @@
+{
+  "criteria": {
+    "right": "What the message says is true, and I would ask for the change in a review.",
+    "harmless": "What the message says is true, but the code is fine as it is.",
+    "wrong": "What the message says is not true of this code, or its advice cannot be followed."
+  },
+  "labelled_by": "One reader, an AI coding agent, from the code around each finding. Not checked by a second person.",
+  "labelled_at": "The first scan, with the rules of commit 33464fb; `severity` is the one reported then.",
+  "findings": [
+    {"repo": "vitalik/django-ninja", "number": 1863, "rule_id": "ADG009", "path": "tests/test_lists.py", "line": 48, "severity": "low", "label": "harmless", "reason": "The default is what the test is about, and the view only returns it.", "first_scan": true, "after_repairs": true},
+    {"repo": "dagster-io/dagster", "number": 34557, "rule_id": "ADG003", "path": "helm/dagster/schema/schema_tests/test_kubernetes_definitions.py", "line": 6, "severity": "low", "label": "harmless", "reason": "True: pytest comes in through dagster[test] and is pinned by the lockfile, so the tests find it.", "first_scan": true, "after_repairs": true},
+    {"repo": "dagster-io/dagster", "number": 34557, "rule_id": "ADG003", "path": "helm/dagster/schema/schema_tests/test_kubernetes_definitions.py", "line": 8, "severity": "low", "label": "harmless", "reason": "True: jsonschema comes in through another package and is pinned by the lockfile. Only a test imports it.", "first_scan": true, "after_repairs": true},
+    {"repo": "dask/dask", "number": 12457, "rule_id": "ADG003", "path": "dask/tests/test_composite_expr.py", "line": 4, "severity": "high", "label": "wrong", "reason": "`tlz` is a module of toolz, which pyproject.toml declares.", "first_scan": true, "after_repairs": true},
+    {"repo": "psf/black", "number": 5922, "rule_id": "ADG011", "path": "tests/data/cases/preview_raw_string_oscillation.py", "line": 28, "severity": "low", "label": "wrong", "reason": "Sample input for the formatter: the second half of the file is the expected output of the first. It never runs.", "first_scan": true, "after_repairs": true},
+    {"repo": "psf/black", "number": 5922, "rule_id": "ADG011", "path": "tests/data/cases/preview_raw_string_oscillation.py", "line": 38, "severity": "low", "label": "wrong", "reason": "Sample input for the formatter: the second half of the file is the expected output of the first. It never runs.", "first_scan": true, "after_repairs": true},
+    {"repo": "psf/black", "number": 5922, "rule_id": "ADG011", "path": "tests/data/cases/preview_raw_string_oscillation.py", "line": 48, "severity": "low", "label": "wrong", "reason": "Sample input for the formatter: the second half of the file is the expected output of the first. It never runs.", "first_scan": true, "after_repairs": true},
+    {"repo": "psf/black", "number": 5922, "rule_id": "ADG011", "path": "tests/data/cases/preview_raw_string_oscillation.py", "line": 56, "severity": "low", "label": "wrong", "reason": "Sample input for the formatter: the second half of the file is the expected output of the first. It never runs.", "first_scan": true, "after_repairs": true},
+    {"repo": "psf/black", "number": 5922, "rule_id": "ADG011", "path": "tests/data/cases/preview_raw_string_oscillation_skip_mtc.py", "line": 11, "severity": "low", "label": "wrong", "reason": "Sample input for the formatter: the second half of the file is the expected output of the first. It never runs.", "first_scan": true, "after_repairs": true},
+    {"repo": "pypa/pip", "number": 14415, "rule_id": "ADG003", "path": "src/pip/_vendor/urllib3/contrib/pyopenssl.py", "line": 43, "severity": "high", "label": "wrong", "reason": "A vendored copy of urllib3. This optional module needs pyOpenSSL only when somebody imports it, and pip must not declare it.", "first_scan": true, "after_repairs": true},
+    {"repo": "pre-commit/pre-commit", "number": 3585, "rule_id": "ADG008", "path": "pre_commit/commands/hazmat.py", "line": 56, "severity": "medium", "label": "harmless", "reason": "True, but it runs the command the user configured, for as long as that takes.", "first_scan": true, "after_repairs": true},
+    {"repo": "pre-commit/pre-commit", "number": 3585, "rule_id": "ADG008", "path": "pre_commit/commands/hazmat.py", "line": 61, "severity": "medium", "label": "harmless", "reason": "True, but it runs the command the user configured, for as long as that takes.", "first_scan": true, "after_repairs": true},
+    {"repo": "pre-commit/pre-commit", "number": 3585, "rule_id": "ADG008", "path": "pre_commit/commands/hazmat.py", "line": 70, "severity": "medium", "label": "harmless", "reason": "True, but it runs the command the user configured, for as long as that takes.", "first_scan": true, "after_repairs": true},
+    {"repo": "python-trio/trio", "number": 3594, "rule_id": "ADG008", "path": "src/trio/_tests/check_type_completeness.py", "line": 32, "severity": "medium", "label": "harmless", "reason": "True, but it is a script that the maintainers start by hand or in CI.", "first_scan": true, "after_repairs": true}
+  ]
+}
