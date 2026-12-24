@@ -5,7 +5,7 @@ Usage: python evals/releases/scan_releases.py --cache /tmp/adg-releases [--save 
 For each release it fetches the two recorded commits from GitHub (only Python files and manifests are written
 to disk), makes the diff between them and scans it, as `adg scan --base` would. Nothing of the scanned
 projects is installed or run. Then it prints the findings per rule and compares them with labels.json.
-`--save` writes the sample to label: all findings, or 150 drawn with a fixed seed if there are more.
+`--save` also writes the sample to label: all findings, or 150 drawn with a fixed seed if there are more.
 """
 
 from __future__ import annotations
@@ -130,13 +130,14 @@ def main() -> int:
         if len(rows) > SAMPLE:
             chosen = sorted(random.Random(SEED).sample(rows, SAMPLE), key=key)  # noqa: S311 - a repeatable draw
         args.save.write_text(json.dumps(chosen, indent=1) + "\n", encoding="utf-8", newline="\n")
-        return 0
 
     labels: list[Row] = json.loads((HERE / "labels.json").read_text(encoding="utf-8"))["findings"]
     current = {key(r) for r in rows}
     score(f"as labelled: {len(labels)} findings", labels)
     kept = [r for r in labels if key(r) in current]
     score(f"still reported: {len(kept)} of them", kept)
+    new = current - {key(r) for r in labels}
+    print(f"\nreported now and not labelled: {len(new)}", *sorted(new), sep="\n  ")
     return 0
 
 
