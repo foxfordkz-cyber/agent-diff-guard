@@ -1599,3 +1599,19 @@ def test_only_secrets_are_reported_in_sample_input_for_tests(scan_change: ScanCh
     for path in ("tests/data/test_loader.py", "app/data/loader.py"):
         rules = {f.rule_id.value for f in scan_change({path: case}).findings}
         assert rules == {"ADG003", "ADG006", "ADG011"}, path
+
+
+def test_adg006_a_key_in_a_header_and_a_signing_key(scan_change: ScanChange) -> None:
+    value = "h7Kp2Qm9Lx4Rt8Zv1Wn6By3Cs5Jd0Fg"
+    code = src(f"""
+        import os
+
+        session.headers["X-Warehouse-Token"] = "{value}"
+        session.headers["X-Request-Id"] = "{value}"
+        SIGNING = os.environ.get("INVITE_SIGNING_KEY", "{value[::-1]}")
+        ENCRYPTION_KEY = os.environ["ENCRYPTION_KEY"]
+        settings["signing_key_name"] = "{value}"
+    """)
+    report = scan_change({"client.py": code})
+    assert hits(report) == [("ADG006", 3), ("ADG006", 5)]
+    assert value[::-1] not in report.model_dump_json()

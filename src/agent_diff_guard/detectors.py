@@ -765,7 +765,9 @@ def ssrf_unvalidated_url(m: Module) -> Iterator[Hit]:
 
 # --------------------------------------------------------------------------- ADG006
 
-SECRET_NAME = re.compile(r"(?i)(secret|token|api[_-]?key|passw(or)?d|private[_-]?key|access[_-]?key|client[_-]?secret)")
+SECRET_NAME = re.compile(
+    r"(?i)(secret|token|api[_-]?key|passw(or)?d|(private|access|signing|encryption)[_-]?key|client[_-]?secret)"
+)
 NOT_SECRET_NAME = re.compile(
     r"(?i)(_url|_path|_file|_name|_header|_field)$|sha\d*|md5|digest|checksum|hash|etag|fingerprint"
     r"|(page|continuation|next|sync)_?token$"  # pagination cursors
@@ -844,7 +846,7 @@ def _vendor_key(value: str) -> bool:
 
 
 def _named_literals(m: Module) -> Iterator[tuple[str, ast.Constant]]:
-    """(name, literal) pairs: assignments, keyword arguments, dict items and env-lookup defaults."""
+    """(name, literal) pairs: assignments (also to an item), keyword arguments, dict items and env-lookup defaults."""
     for node in ast.walk(m.tree):
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None and _is_str(node.value):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -853,6 +855,8 @@ def _named_literals(m: Module) -> Iterator[tuple[str, ast.Constant]]:
                     yield t.id, node.value
                 elif isinstance(t, ast.Attribute):
                     yield t.attr, node.value
+                elif isinstance(t, ast.Subscript) and (item := _str_value(t.slice)) is not None:
+                    yield item, node.value  # `session.headers["X-Api-Key"] = "..."`
         elif isinstance(node, ast.Call):
             for k in node.keywords:
                 if k.arg and isinstance(k.value, ast.Constant):
