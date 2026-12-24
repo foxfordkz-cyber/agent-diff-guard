@@ -21,7 +21,7 @@ from typing import TypeGuard
 from agent_diff_guard.frameworks import Function, module_bindings, request_handlers
 from agent_diff_guard.models import RuleId, Severity
 from agent_diff_guard.packages import WELL_KNOWN
-from agent_diff_guard.project import BUILD_SCRIPTS, ProjectContext, is_test_code
+from agent_diff_guard.project import BUILD_SCRIPTS, ProjectContext, is_test_code, is_third_party_copy
 from agent_diff_guard.taint import Taint
 
 Located = ast.expr | ast.stmt | ast.ExceptHandler  # nodes that carry line and column info
@@ -313,6 +313,8 @@ def _undeclared(m: Module, top: str, eager: bool) -> tuple[Severity, str]:
 
 def unresolvable_import(m: Module) -> Iterator[Hit]:
     if not m.project.checkable:  # nothing to compare with: every third-party import would be a false alarm
+        return
+    if is_third_party_copy(m.path):  # its needs are in its own manifest, which is not copied with it
         return
     optional = _skipped_when_missing(m)
     for node, eager in _required_imports(m):

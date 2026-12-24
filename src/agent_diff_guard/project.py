@@ -29,6 +29,8 @@ _REQUIREMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*([<>=!
 
 _TEST_CODE = re.compile(r"(^|/)tests?/|(^|/)(test_[^/]*|[^/]*_test|tests|conftest)\.py$")
 _TEST_DATA = re.compile(r"(^|/)(tests?/([^/]+/)*(data|test_?data|test-data)|test_?data)/")
+# Not `vendor/`: in a shop that is a package about its suppliers.
+_THIRD_PARTY_COPY = re.compile(r"(^|/)(_vendor|_?vendored|third_party)/")
 SOURCE_ROOTS = ("", "src", "lib", "python")
 LOCKFILES = ("uv.lock", "poetry.lock", "pdm.lock", "pylock.toml")
 CONDA_FILES = ("environment.yml", "environment.yaml")
@@ -45,6 +47,11 @@ class Files(Protocol):
 
 def is_test_code(path: str) -> bool:
     return bool(_TEST_CODE.search(path))
+
+
+def is_third_party_copy(path: str) -> bool:
+    """`pip/_vendor/urllib3/...`: the source of another project, copied in as it is."""
+    return bool(_THIRD_PARTY_COPY.search(path))
 
 
 def is_test_data(path: str) -> bool:

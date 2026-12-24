@@ -268,3 +268,12 @@ def test_a_manifest_that_cannot_be_read_does_not_hide_python_files(
     ]
     assert report.files_scanned == ["app.py", "sub/b.py"] and report.gate == "fail"
     assert [p.path for p in report.parse_issues] == ([name] if reported else [])
+
+
+def test_a_vendored_copy_of_another_project_is_not_held_to_this_manifest(repo: Repo) -> None:
+    # pip's copy of urllib3 has an optional module for pyOpenSSL, which pip must not declare
+    code = "import OpenSSL.SSL\nimport made_up_package\n"
+    new = {"src/pip/_vendor/urllib3/contrib/pyopenssl.py": code, "third_party/x/y.py": code, "shop/vendor/api.py": code}
+    report = _scan(repo, new, {"pyproject.toml": BARE})
+    assert {f.location.path for f in report.findings} == {"shop/vendor/api.py"}
+    assert undeclared(report) == {"OpenSSL": Severity.HIGH, "made_up_package": Severity.HIGH}
