@@ -229,9 +229,14 @@ def _placed(tree: ast.Module) -> dict[int, tuple[str, ast.AST]]:
 
 
 def _caused_by_deletion(
-    detector: Callable[[Module], Iterable[Hit]], module: Module, base: Module, hits: list[Hit], removed: frozenset[int]
+    detector: Callable[[Module], Iterable[Hit]],
+    module: Module,
+    base: Module,
+    old: list[Hit],  # hits on code the change did not touch
+    others: list[Hit],
+    removed: frozenset[int],
 ) -> set[int]:
-    """ids of the hits near a deleted line that the base version did not have: the change deleted what
+    """ids of the `old` hits near a deleted line that the base version did not have: the change deleted what
     prevented them (a `timeout=`, a `Loader=`, a check of the URL, the line that logged the error)."""
     placed = _placed(module.tree)
 
@@ -240,30 +245,33 @@ def _caused_by_deletion(
         spans = [(n.lineno, (n.end_lineno or n.lineno) + 1) for n in (around, hit.node) if isinstance(n, Located)]
         return any(start < line <= end for start, end in spans for line in removed)
 
-    if not any(near(h) for h in hits):  # nearly every file: the base version need not be checked
+    if not any(near(h) for h in old):  # nearly every file: the base version need not be checked
         return set()
 
-    def key(hit: Hit, scopes: dict[int, tuple[str, ast.AST]]) -> tuple[RuleId, str]:
-        return hit.rule_id, scopes[id(hit.node)][0] if id(hit.node) in scopes else ""
+    def unmatched(hits: list[Hit]) -> list[Hit]:
+        """Those whose code the base version did not report anywhere: a finding can move to another function."""
+        rest = []
+        for hit in hits:
+            code = ast.unparse(hit.node)
+            same = next((b for b in before if b[0].rule_id == hit.rule_id and b[1] == code), None)
+            if same is None:
+                rest.append(hit)
+            else:
+                before.remove(same)
+        return rest
 
-    was = _placed(base.tree)
-    before = Counter((*key(h, was), ast.unparse(h.node)) for h in detector(base))
-    changed: list[Hit] = []
-    for hit in hits:
-        same = (*key(hit, placed), ast.unparse(hit.node))
-        if before[same]:
-            before[same] -= 1
-        else:
-            changed.append(hit)
+    before = [(h, ast.unparse(h.node)) for h in detector(base)]
+    changed = unmatched(old)  # first: a copy of the same code on an added line must not take its place
+    edited = unmatched(others)
     # what is left in the same definition is taken for the same finding in edited code
-    left: Counter[tuple[RuleId, str]] = Counter()
-    for (rule, scope, _), n in before.items():
-        left[rule, scope] += n
+    was = _placed(base.tree)
+    left = Counter((h.rule_id, was[id(h.node)][0]) for h, _ in before if id(h.node) in was)
     new = set()
-    for hit in changed:
-        if left[key(hit, placed)]:
-            left[key(hit, placed)] -= 1
-        elif near(hit):
+    for hit in [*edited, *changed]:
+        key = hit.rule_id, placed[id(hit.node)][0] if id(hit.node) in placed else ""
+        if left[key]:
+            left[key] -= 1
+        elif hit in changed and near(hit):
             new.add(id(hit))
     return new
 
@@ -308,8 +316,11 @@ def _check_file(fd: FileDiff, text: str, projects: Projects) -> _FileResult:
     added = _ast_lines(text, fd.added_lines)
     for detector in DETECTORS:
         hits = list(detector(module))
-        old = [h for h in hits if not any(n in added for n in range(h.node.lineno, (h.node.end_lineno or 0) + 1))]
-        exposed = _caused_by_deletion(detector, module, before, hits, removed) if before is not None and old else set()
+        exposed: set[int] = set()
+        if before is not None:
+            old = [h for h in hits if added.isdisjoint(range(h.node.lineno, (h.node.end_lineno or h.node.lineno) + 1))]
+            others = [h for h in hits if h not in old]
+            exposed = _caused_by_deletion(detector, module, before, old, others, removed)
         # wherever it is in the file: another rule's finding can quote the same line
         shown = blank_literals([h.secret for h in hits if h.secret is not None], shown)
         for hit in hits:

@@ -766,6 +766,49 @@ def test_deleting_other_lines_does_not_report_old_findings(scan_change: ScanChan
     assert report.files_scanned == ["app.py"]
 
 
+def test_a_finding_that_moves_or_is_copied_is_not_blamed_on_a_deletion(scan_change: ScanChange) -> None:
+    before = src("""
+        import os
+        import requests
+
+        def copy(src, dst):
+            print(src)
+            for item in src:
+                if dst:
+                    try:
+                        os.remove(item)
+                    except Exception:
+                        pass
+
+        def touch(url):
+            \"\"\"Test the endpoint\"\"\"
+            answer = requests.get(url)
+            return answer
+    """)
+    after = src("""
+        import os
+        import requests
+
+        def copy(src, dst):
+            def one(item):
+                if dst:
+                    try:
+                        os.remove(item)
+                    except Exception:
+                        pass
+            for item in src:
+                one(item)
+
+        def touch(url):
+            answer = requests.get(url)
+            while answer.status_code == 504:
+                answer = requests.get(url)
+            return answer
+    """)
+    report = scan_change({"app.py": after}, {"app.py": before})
+    assert hits(report) == [("ADG008", 17)]  # the added call, on its own line
+
+
 def test_a_deletion_is_not_checked_against_another_version_of_the_file(repo: Repo) -> None:
     repo.write({"app.py": FETCH})
     repo.commit()
