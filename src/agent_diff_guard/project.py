@@ -346,7 +346,11 @@ class ProjectContext:
 
 
 def _provided(top_level: str, dists: frozenset[str]) -> bool:
-    if _affixed(normalize(top_level)) & dists:
+    name = normalize(top_level)
+    if _affixed(name) & dists:
+        return True
+    # `zxingcpp` from zxing-cpp: PyPI refuses a new name that differs from an existing one only in separators
+    if name.replace("-", "") in {d.replace("-", "") for d in dists}:
         return True
     wanted = IMPORT_TO_DIST.get(top_level, ())
     return any(d == want or (want.endswith("-") and d.startswith(want)) for want in wanted for d in dists)

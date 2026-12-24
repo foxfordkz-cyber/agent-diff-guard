@@ -40,7 +40,7 @@ class FileSource(Protocol):
         """(file names, names of subdirectories that hold Python files) in `directory` ('' = root)."""
 
 
-PACKAGE_DEPTH = 3  # a namespace package may hold its first .py file a few levels down
+PACKAGE_DEPTH = 5  # a namespace package may hold its first .py file a few levels down
 SKIPPED_DIRS = {"node_modules", "__pycache__", "venv", "site-packages"}
 
 
