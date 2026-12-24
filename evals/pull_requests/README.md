@@ -8,7 +8,7 @@ python evals/pull_requests/run.py                       # the numbers, from the 
 python evals/pull_requests/run.py --cache /tmp/adg-prs  # scan again first
 ```
 
-The second command needs the GitHub command line tool `gh`, signed in. It takes about three minutes on a GitHub
+The second command needs the GitHub command line tool `gh`, signed in. It takes about five minutes on a GitHub
 runner, where the workflow `eval-releases` runs it. For the numbers before the repairs, scan with the older rules:
 `git worktree add /tmp/before 33464fb`, then `PYTHONPATH=/tmp/before/src` in front of the command.
 
