@@ -684,6 +684,97 @@ def test_adg008_a_removed_timeout_is_reported_even_with_a_library_default(scan_c
     assert "removes the explicit `timeout=`" in report.findings[0].message
 
 
+FETCH = src("""
+    import httpx
+    import requests
+    import yaml
+    from fastapi import APIRouter
+    from tenacity import retry, stop_after_attempt, wait_fixed
+    from urllib.parse import urlsplit
+
+    router = APIRouter()
+    HOSTS = {"api.example.com"}
+
+    @retry(
+        wait=wait_fixed(1),
+        stop=stop_after_attempt(3),
+    )
+    def rates(client, log):
+        httpx.get(
+            "https://rates.example.com",
+            timeout=30,
+        )
+        try:
+            client.ping()
+        except Exception:
+            log.exception("ping failed")
+            pass
+        return requests.get(
+            "https://rates.example.com",
+            timeout=5,
+        )
+
+    def settings(text):
+        return yaml.load(
+            text,
+            Loader=yaml.SafeLoader,
+        )
+
+    @router.get("/preview")
+    def preview(url: str):
+        if urlsplit(url).hostname not in HOSTS:
+            raise ValueError(url)
+        return httpx.get(url).text
+
+    def old(path):
+        print(path)
+        return requests.get(path)
+""")
+
+
+@pytest.mark.parametrize(
+    ("deleted", "expected"),
+    [
+        ("        timeout=5,\n", ("ADG008", "return requests.get(")),
+        ("        timeout=30,\n", ("ADG008", "httpx.get(")),  # httpx has a default, but the limit was chosen
+        ("    stop=stop_after_attempt(3),\n", ("ADG008", "@retry(")),
+        ("        Loader=yaml.SafeLoader,\n", ("ADG010", "return yaml.load(")),
+        ('        log.exception("ping failed")\n', ("ADG001", "except Exception:")),
+        (
+            "    if urlsplit(url).hostname not in HOSTS:\n        raise ValueError(url)\n",
+            ("ADG005", "return httpx.get(url).text"),
+        ),
+    ],
+    ids=["timeout", "default", "stop", "Loader", "log", "host check"],
+)
+def test_deleting_the_line_that_prevented_a_finding_reports_it(
+    scan_change: ScanChange, deleted: str, expected: tuple[str, str]
+) -> None:
+    assert FETCH.count(deleted) == 1
+    after = FETCH.replace(deleted, "")
+    report = scan_change({"app.py": after}, {"app.py": FETCH})
+    lines = after.split("\n")
+    assert [(rule, lines[line - 1].strip()) for rule, line in hits(report)] == [expected]
+    assert report.findings[0].message.endswith("the change deleted what prevented this.")
+
+
+def test_deleting_other_lines_does_not_report_old_findings(scan_change: ScanChange) -> None:
+    # `old` has had no timeout before, and an edited function keeps the finding it had
+    after = FETCH.replace("    print(path)\n", "")
+    report = scan_change({"app.py": after}, {"app.py": FETCH})
+    assert hits(report) == []
+    assert report.files_scanned == ["app.py"]
+
+
+def test_a_deletion_is_not_checked_against_another_version_of_the_file(repo: Repo) -> None:
+    repo.write({"app.py": FETCH})
+    repo.commit()
+    repo.write({"app.py": FETCH.replace("        timeout=5,\n", "")})
+    diff = repo.diff()
+    report = scan(diff, MemorySource({"app.py": FETCH}))
+    assert report.findings == [] and "not the version in the diff" in report.parse_issues[0].message
+
+
 @pytest.mark.xfail(strict=True, reason="values are not followed into parameters: `timeout=timeout` looks bounded")
 def test_adg008_timeout_parameter_defaulting_to_none_is_missed(scan_change: ScanChange) -> None:
     report = scan_change(
