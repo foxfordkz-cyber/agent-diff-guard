@@ -36,6 +36,8 @@ the report format or a rule's behaviour.
   missing, partial or malformed snapshot.
 - `evals/corpus/`: 76 pinned PyPI packages, a labelled sample of findings, and a script that reproduces
   the precision reported in the README.
+- `adg demo`: scans a small bad diff that ships with the package, to show what a report looks like. The
+  picture in the README is drawn from its output by `scripts/render_demo.py`.
 - `adg --version`, package metadata for PyPI, a `py.typed` marker, and a release workflow that
   builds and checks the sdist and wheel and publishes tagged versions through PyPI Trusted
   Publishing.

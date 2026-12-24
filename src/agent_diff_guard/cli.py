@@ -1,4 +1,4 @@
-"""`adg scan`, `adg eval` and `adg mcp`.
+"""`adg scan`, `adg demo`, `adg eval` and `adg mcp`.
 
 Exit codes: 0 gate passed or warned, 1 a finding at or above --fail-on or a changed Python file that
 could not be analysed, 2 usage or diff error.
@@ -15,11 +15,14 @@ from pathlib import Path
 
 from agent_diff_guard import __version__
 from agent_diff_guard.diff_parser import DiffParseError, parse_unified_diff
-from agent_diff_guard.engine import DirSource, scan, visible
+from agent_diff_guard.engine import DirSource, MemorySource, scan, visible
 from agent_diff_guard.evaluate import render_table, run
 from agent_diff_guard.gitdiff import merge_base_diff
 from agent_diff_guard.models import AuditReport, Severity, not_analysed
 from agent_diff_guard.sarif import to_sarif
+
+# Not on PyPI, where another project has the name: `pip install agent-diff-guard` installs that one.
+REPOSITORY = "git+https://github.com/foxfordkz-cyber/agent-diff-guard"
 
 
 def _render_text(report: AuditReport) -> str:
@@ -81,7 +84,7 @@ def _scan(args: argparse.Namespace) -> int:
         if args.llm:
             report = _verify(args, report, source, diff_text)
     except ImportError:
-        print('adg: the anthropic verifier needs the extra: pip install "agent-diff-guard[llm]"', file=sys.stderr)
+        print(f'adg: the anthropic verifier needs: pip install "agent-diff-guard[llm] @ {REPOSITORY}"', file=sys.stderr)
         return 2
     except subprocess.CalledProcessError as exc:
         print(f"adg: {(exc.stderr or str(exc)).strip()}", file=sys.stderr)
@@ -117,6 +120,23 @@ def _verify(args: argparse.Namespace, report: AuditReport, source: DirSource, di
     return verify_report(report, files, verifier, budget)
 
 
+def _demo(args: argparse.Namespace) -> int:
+    """Scan the small bad diff that ships with adg, in memory: no repository, no git, no network."""
+    diff = Path(__file__).with_name("demo.diff").read_text(encoding="utf-8")
+    change = parse_unified_diff(diff)[0]
+    body = diff.partition(" @@\n")[2].splitlines()  # the hunk covers the whole file and removes nothing
+    report = scan(diff, MemorySource({change.path: "\n".join(line[1:] for line in body) + "\n"}), fail_on=Severity.HIGH)
+    code = 1 if report.gate == "fail" else 0
+    print(f"A pull request adds these lines to {change.path} (a made-up example that ships with adg):\n")
+    for n in sorted(change.added_lines):
+        if text := body[n - 1][1:]:
+            print(f"{n:>4} + {text}")
+    print(f"\nadg scan reports:\n\n{_render_text(report)}\n")
+    print(f"Exit code {code}: a finding at or above --fail-on, which fails CI. 0 is none, 2 is bad input.")
+    print("To check your own branch, run in its repository: adg scan --base origin/main")
+    return code
+
+
 def _eval(args: argparse.Namespace) -> int:
     print(render_table(run(Path(args.dataset))))
     return 0
@@ -126,7 +146,7 @@ def _mcp(args: argparse.Namespace) -> int:
     try:
         from agent_diff_guard.mcp_server import main as serve
     except ImportError:
-        print('adg: the MCP server needs the extra: pip install "agent-diff-guard[mcp]"', file=sys.stderr)
+        print(f'adg: the MCP server needs: pip install "agent-diff-guard[mcp] @ {REPOSITORY}"', file=sys.stderr)
         return 2
     serve([Path(p) for p in args.allow_root] or None)
     return 0
@@ -158,6 +178,9 @@ def main(argv: list[str] | None = None) -> int:
         help="cost cap; needs ADG_LLM_PRICE_INPUT_PER_MTOK and ADG_LLM_PRICE_OUTPUT_PER_MTOK",
     )
     p.set_defaults(func=_scan)
+
+    d = sub.add_parser("demo", help="scan a small bad diff that ships with adg, to see what a report looks like")
+    d.set_defaults(func=_demo)
 
     e = sub.add_parser("eval", help="score the rules on a labelled dataset")
     e.add_argument("dataset", help="path to evals/dataset.json")
