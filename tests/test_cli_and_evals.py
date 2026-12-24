@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -256,6 +257,27 @@ def test_a_malformed_diff_is_not_quoted(tmp_path: Path, capsys: pytest.CaptureFi
     assert main(["scan", "--diff", str(patch), "--root", str(tmp_path)]) == 2
     err = capsys.readouterr().err
     assert "diff line 5: unexpected line inside hunk" in err and token[:8] not in err
+
+
+@pytest.mark.parametrize("output_format", ["text", "json", "sarif"])
+def test_a_path_that_stdout_cannot_encode_is_escaped(repo: Repo, output_format: str) -> None:
+    repo.write({"pyproject.toml": PYPROJECT})
+    repo.commit()
+    git(repo.root, "branch", "base")
+    repo.write({"\u049b\u0430\u043b\u0430.py": "import pickle\npickle.loads(b)\n"})
+    git(repo.root, "add", "-A")
+    done = subprocess.run(
+        [sys.executable, "-m", "agent_diff_guard.cli", "scan", "--base", "base", "--format", output_format],
+        cwd=repo.root,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252"},  # what Windows gives a pipe or a file
+        capture_output=True,
+        timeout=60,
+    )
+    assert done.returncode == 1 and done.stderr == b""
+    out = done.stdout.decode("cp1252")
+    assert "ADG010" in out and "\\u049b\\u0430\\u043b\\u0430.py" in out
+    if output_format == "json":
+        assert json.loads(out)["findings"][0]["location"]["path"] == "\u049b\u0430\u043b\u0430.py"
 
 
 def test_eval_set_scores_and_no_false_positive_on_clean_cases() -> None:
