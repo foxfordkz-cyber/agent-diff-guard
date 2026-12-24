@@ -36,6 +36,8 @@ the report format or a rule's behaviour.
   missing, partial or malformed snapshot.
 - `evals/corpus/`: 76 pinned PyPI packages, a labelled sample of findings, and a script that reproduces
   the precision reported in the README.
+- `evals/pull_requests/`: 60 merged pull requests of 20 projects with every finding labelled, and `evals/mistakes/`: 25
+  mistakes written without knowledge of the rules, to count what is missed.
 - `adg demo`: scans a small bad diff that ships with the package, to show what a report looks like. The
   picture in the README is drawn from its output by `scripts/render_demo.py`.
 - `adg --version`, package metadata for PyPI, a `py.typed` marker, and a release workflow that
@@ -80,6 +82,16 @@ the report format or a rule's behaviour.
 - ADG003 finds first-party packages up to five directories down (was three), accepts names that differ only in
   separators (`zxingcpp`, zxing-cpp), and knows the modules of openai-agents, django-filter and nvidia-ml-py. These
   were 31 of the 35 wrong findings in the new sample, `evals/releases/`.
+- In sample input for tests (`tests/data/`, `testdata/`) only secrets are reported: a formatter's test case can hold the
+  same function twice.
+- ADG003 does not hold vendored copies of other projects (`_vendor/`, `third_party/`) to the project's own manifest,
+  and knows that `tlz` comes with toolz.
+- ADG006 sees a key written into an item (`session.headers["X-Api-Key"] = "..."`) and names with `signing_key` or
+  `encryption_key`.
+- ADG005, ADG009 and ADG012 recognise a FastAPI dependency by its parameters and a Django view by its decorators, also
+  when another file registers it.
+- ADG007 reports queries through a related manager with a name of its own (`team.tickets.filter(...).count()`) when the
+  loop runs over `Model.objects...`.
 
 ## 0.1.0
 

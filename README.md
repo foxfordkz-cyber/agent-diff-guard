@@ -57,9 +57,12 @@ The findings are in the job's log. To see them on the lines of the pull request,
 
 ## Before you rely on it
 
-- **Expect false alarms.** On 16 releases of public projects that the rules had not seen, 35 of 113 findings were
-  wrong, and 33 of the 62 that would fail a build. The two main causes are fixed since, but not measured on
-  new code: [numbers and method](#evaluation).
+- **Expect false alarms.** On 60 merged pull requests of 20 well-known projects that the rules had not seen, 7 of 14
+  findings were wrong and the other 7 not worth a change. Two pull requests would have been stopped, both wrongly.
+  On 16 releases, 35 of 113 findings were wrong. The causes are fixed since, but not measured on new code:
+  [numbers and method](#evaluation).
+- **Expect misses.** Of 25 mistakes written by an agent that did not know the rules, 13 were found, and 18 after repairs
+  made for them: [what is still missed](evals/mistakes/README.md#result).
 - **It is not a proof.** It reads one function at a time and only what the diff changes, in `.py`
   files only: [what it does not do](#what-it-does-not-do).
 - A finding you accept is switched off on its line, with a reason: [usage](#usage).
@@ -276,9 +279,9 @@ has been made yet: the adapter is tested against a fake client.
 
 ## Evaluation
 
-Four sets for three questions: do the rules do what they say, what do they find in agents' pull requests, and
-how often are they wrong on ordinary code (the last two sets). None of them tells how accurate this
-version is on your code.
+Six sets for four questions: do the rules do what they say, what do they find in agents' pull requests, how often
+are they wrong on ordinary code (three sets), and what do they miss. None of them tells how accurate this version is on
+your code.
 
 ### Synthetic cases
 
@@ -359,9 +362,27 @@ them are fixed, which leaves 78 of 82 not wrong on the same sample. **That secon
 rules were changed on this sample. Expect false alarms, above all from ADG003. `--fail-on critical` leaves only
 hard-coded keys (ADG006) and prompt injection into calls with tools (ADG012).
 
-The packages and releases are code of established projects, so they say nothing about recall, or about how often
-agents make these mistakes. In all three labelled sets the labels come from one reader, an AI coding agent, and
-nobody has checked them.
+### Merged pull requests
+
+[`evals/pull_requests/`](evals/pull_requests/README.md) measured the rules again after those corrections, on single pull
+requests: 60 of them, from 20 projects (web, data, command line, async) that no other set uses, 15,406 added lines,
+chosen by a rule committed before the first scan:
+
+| Findings | First scan | After the repairs, not independent |
+|---|---|---|
+| Not wrong | 7 of 14 (0.50, 95% interval 0.27 to 0.73) | 7 of 7 |
+| Right: worth a change in review | 0 of 14 | 0 of 7 |
+| Pull requests stopped by the default gate | 2 of 60, both wrongly | 0 of 60 |
+
+### Missed mistakes
+
+[`evals/mistakes/`](evals/mistakes/README.md): 25 small mistakes, written by an AI agent that had not seen the rules and
+committed before the first scan. Found: 13 of 25 (0.52, 95% interval 0.33 to 0.70). After repairs made for these
+mistakes: 18 of 25. `python evals/mistakes/run.py` repeats it.
+
+The packages, releases and merged pull requests are code of established projects, so they say nothing about recall, or
+about how often agents make these mistakes. In all four labelled sets the labels come from one reader, an AI coding
+agent, and nobody has checked them.
 
 ## What it does not do
 
