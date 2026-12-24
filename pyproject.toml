@@ -69,6 +69,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S"]
 "src/agent_diff_guard/rule_info.py" = ["E501"]
 "evals/real/run.py" = ["S603", "S607"]
 "evals/releases/*" = ["S603", "S607"]
+"evals/pull_requests/*" = ["S603", "S607"]
 
 [tool.mypy]
 strict = true
