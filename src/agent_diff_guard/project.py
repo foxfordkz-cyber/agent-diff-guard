@@ -28,6 +28,7 @@ _VCS = re.compile(r"^(?:-e\s+)?(?:git|hg|bzr|svn)\+\S+?/([A-Za-z0-9][\w.-]*?)(?:
 _REQUIREMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[^\]]*\])?\s*([<>=!~;@(].*)?$", re.DOTALL)
 
 _TEST_CODE = re.compile(r"(^|/)tests?/|(^|/)(test_[^/]*|[^/]*_test|tests|conftest)\.py$")
+_TEST_DATA = re.compile(r"(^|/)(tests?/([^/]+/)*(data|test_?data|test-data)|test_?data)/")
 SOURCE_ROOTS = ("", "src", "lib", "python")
 LOCKFILES = ("uv.lock", "poetry.lock", "pdm.lock", "pylock.toml")
 CONDA_FILES = ("environment.yml", "environment.yaml")
@@ -44,6 +45,13 @@ class Files(Protocol):
 
 def is_test_code(path: str) -> bool:
     return bool(_TEST_CODE.search(path))
+
+
+def is_test_data(path: str) -> bool:
+    """A Python file that a test reads and does not run: `tests/data/cases/raw_string.py`, input for a formatter.
+    A module of tests in a directory of that name (`tests/data/test_loader.py`) is not one."""
+    name = PurePosixPath(path).name
+    return bool(_TEST_DATA.search(path)) and not (_TEST_CODE.search(f"/{name}") or name == "__init__.py")
 
 
 def normalize(dist: str) -> str:

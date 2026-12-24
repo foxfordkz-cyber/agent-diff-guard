@@ -120,7 +120,8 @@ is in [ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md).
 | ADG012 | prompt-injection-sink | Request input, HTTP response bodies or vector-store results (`similarity_search*`, `get_relevant_documents`) that reach `system=` of `*.messages.create/stream`, a `system`/`developer` message in `*.chat.completions.create/parse/stream` (inline or in a list assigned above the call), `instructions=` of `*.responses.create`, any `system_instruction=`, LangChain `SystemMessage` or a `("system", …)` tuple in `ChatPromptTemplate.from_messages`. High; critical when the same call passes `tools=`. Confidence 0.75. | Literals and module constants, values through `int()`/`len()` and the like, `Literal`/enum parameters, outside text in `user` messages. **Not** message lists built with `.append()`, tool or MCP `description=` strings, or the spec's configurable sources. Sinks are matched by call shape (`.messages.create`), not by client type. |
 
 In test code (`tests/`, `test_*.py`, `conftest.py`, …) findings are one severity level milder. ADG003 and
-ADG006 set their own levels there, and ADG010 mostly skips it.
+ADG006 set their own levels there, and ADG010 mostly skips it. In sample input for tests (`tests/data/`,
+`testdata/`, but not the test modules in there) only ADG006 reports, because such a file is read and never run.
 
 ## Integrations
 

@@ -1587,3 +1587,15 @@ def test_adg012_system_message_appended_to_a_list_is_missed(scan_change: ScanCha
         }
     )
     assert [f.location.start_line for f in report.findings if f.rule_id.value == "ADG012"] == [12]
+
+
+def test_only_secrets_are_reported_in_sample_input_for_tests(scan_change: ScanChange) -> None:
+    # black keeps the input and the expected output of a case in one file: every function is there twice
+    key = "gh" + "p_" + "h7Kp2Qm9Lx4Rt8Zv1Wn6By3Cs5Jd0FgT4uVwX"[:36]
+    case = f'import made_up_package\n\ndef f():\n    return a\n\n# output\n\ndef f():\n    return b\n\nx = "{key}"\n'
+    report = scan_change({"tests/data/cases/raw_string.py": case, "pkg/testdata/case.py": case})
+    assert [f.rule_id.value for f in report.findings] == ["ADG006", "ADG006"]
+    # not sample input: a test module, and a package that happens to be called data
+    for path in ("tests/data/test_loader.py", "app/data/loader.py"):
+        rules = {f.rule_id.value for f in scan_change({path: case}).findings}
+        assert rules == {"ADG003", "ADG006", "ADG011"}, path
