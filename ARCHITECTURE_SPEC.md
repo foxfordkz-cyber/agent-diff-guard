@@ -87,7 +87,7 @@ what was checked and how).
             └──────┬───────┘
                    ▼
             ┌──────────────┐   12 rules (section 3). Each emits Finding(confidence ∈ [0,1]).
-            │ 4 Rules      │   Report only if the primary location is on an added line.
+            │ 4 Rules      │   Report only what is on an added line, or what a deleted line exposed.
             └──────┬───────┘
                    ▼
             ┌──────────────┐   per-hunk risk, eligibility, token estimate, greedy knapsack
@@ -119,7 +119,8 @@ read with the stdlib `tomllib`, hence Python 3.11+), optional extras `[llm]` (pr
 
 Conventions for every rule:
 
-- **Primary location** is the line a developer must change; it must be an added line of the diff.
+- **Primary location** is the line a developer must change; it must be an added line of the diff, or code that
+  a deleted line protected (the base version did not have the finding).
   Rules may still read unchanged lines (for example the enclosing `async def`).
 - **Request-derived** means: parameters of a function decorated as a route
   (`@app|router.get/post/put/patch/delete/api_route/websocket`, Django views taking `request`,
