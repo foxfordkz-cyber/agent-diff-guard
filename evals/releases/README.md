@@ -23,6 +23,10 @@ repository is picked by hand.
 
 The commits of head and base are written to `releases.json` before the scan.
 
+One change to this rule, made before the first scan and committed separately: the selection took too long, so it
+was stopped after the eighth topic (`security`). The sample is 16 releases of 8 kinds; `web-scraping`, `devops`,
+`bot` and `testing` are not in it.
+
 ## How findings are labelled
 
 Every finding, or 150 drawn at random over all findings with seed 20261224 if there are more. Each gets one

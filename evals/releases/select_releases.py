@@ -43,7 +43,7 @@ def used_before() -> set[str]:
     packages = json.loads((HERE.parent / "corpus" / "packages.json").read_text(encoding="utf-8"))
     for package in (p for split in packages.values() for p in split):
         url = f"https://pypi.org/pypi/{package['name']}/json"
-        with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 - a constant https host
+        with urllib.request.urlopen(url, timeout=60) as response:
             info = json.load(response)["info"]
         links = " ".join([*(info["project_urls"] or {}).values(), info["home_page"] or ""])
         used |= {m.lower() for m in GITHUB_REPO.findall(links.replace(" ", '"') + '"')}
@@ -66,6 +66,8 @@ def pick(repo: str, cache: Path) -> dict[str, Any]:
         listed = sum(f["additions"] for f in compared.get("files", []) if f["filename"].endswith(".py"))
         if listed < MIN_LINES:
             continue
+        if listed > MAX_LINES:
+            raise LookupError(f"at least {listed} added lines")
         entry = {
             "repo": repo,
             "url": f"https://github.com/{repo}/releases/tag/{head['tag_name']}",
@@ -85,10 +87,15 @@ def pick(repo: str, cache: Path) -> dict[str, Any]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", type=Path, required=True)
+    ap.add_argument("--resume", action="store_true", help="keep releases.json and go on with the topics it lacks")
     args = ap.parse_args()
     taken = used_before()
     chosen: list[dict[str, Any]] = []
-    for topic in TOPICS:
+    if args.resume:
+        chosen = json.loads((HERE / "releases.json").read_text(encoding="utf-8"))
+        taken |= {entry["repo"].lower() for entry in chosen}
+    done = {entry["topic"] for entry in chosen}
+    for topic in (t for t in TOPICS if t not in done):
         query = f"topic:{topic}+language:python+archived:false+fork:false"
         found = 0
         for item in gh(f"search/repositories?q={query}&sort=stars&order=desc&per_page=50")["items"]:
