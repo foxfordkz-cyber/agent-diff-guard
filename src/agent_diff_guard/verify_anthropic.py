@@ -1,4 +1,4 @@
-"""Claude adapter for the verifier. Needs the [llm] extra (`pip install "agent-diff-guard[llm]"`).
+"""Claude adapter for the verifier. Needs the `[llm]` extra.
 
 Credentials are resolved by the Anthropic SDK itself (ANTHROPIC_API_KEY, or an `ant auth login`
 profile). Selected with ``ADG_LLM_PROVIDER=anthropic``; ``ADG_LLM_MODEL`` and
