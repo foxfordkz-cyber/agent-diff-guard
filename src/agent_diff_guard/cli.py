@@ -58,6 +58,19 @@ def _render_text(report: AuditReport) -> str:
     return "\n".join(map(visible, lines))
 
 
+def _print(out: str, output_format: str) -> None:
+    """print(), also when stdout cannot encode a path or a snippet (cp1252 on a Windows pipe)."""
+    encoding = sys.stdout.encoding or "utf-8"
+    try:
+        out.encode(encoding)
+    except UnicodeEncodeError:
+        if output_format == "json":  # the same document in ASCII
+            out = json.dumps(json.loads(out), indent=2)
+        else:
+            out = out.encode(encoding, errors="backslashreplace").decode(encoding)
+    print(out)
+
+
 def _scan(args: argparse.Namespace) -> int:
     root = Path(args.root)
     try:
@@ -88,7 +101,7 @@ def _scan(args: argparse.Namespace) -> int:
     if args.output:
         Path(args.output).write_text(out + "\n", encoding="utf-8")
     else:
-        print(out)
+        _print(out, args.format)
     return 1 if report.gate == "fail" else 0
 
 

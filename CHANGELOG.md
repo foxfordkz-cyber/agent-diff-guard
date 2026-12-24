@@ -71,6 +71,8 @@ the report format or a rule's behaviour.
 - Private keys are redacted from what `--llm` sends even when they span several lines, start above the
   lines that are sent, or have no finding because the diff did not touch them. So are other secrets, in
   whatever form the literal is written, and those in comments, docstrings and file names.
+- `adg scan > report.txt` no longer stops with an error when a path or a snippet holds characters that the output
+  encoding lacks, which is usual on Windows: the text report shows them as escapes.
 - The MCP server does not list directories that a symlink places outside `repo_path`, at any depth, and runs
   no program that the scanned repository's git config or hooks name.
 
