@@ -36,6 +36,10 @@ def _render_text(report: AuditReport) -> str:
     for p in report.parse_issues:
         how = "partly analysed" if p.path in report.files_scanned else "not analysed"
         lines.append(f"{p.path}: {how} ({p.message})")
+    if not report.files_scanned and not report.parse_issues:
+        lines.append(
+            "Nothing was checked: the diff changes no Python file. With --base, a new file counts after `git add`."
+        )
     v = report.verification
     if v is not None:
         verdicts = Counter(r.verdict for r in v.records)
@@ -138,7 +142,16 @@ def _demo(args: argparse.Namespace) -> int:
 
 
 def _eval(args: argparse.Namespace) -> int:
-    print(render_table(run(Path(args.dataset))))
+    try:
+        table = render_table(run(Path(args.dataset)))
+    except FileNotFoundError as exc:
+        print(
+            f"adg: {exc.filename} was not found. The eval cases are not in the installed package: "
+            "clone the repository and run this in it.",
+            file=sys.stderr,
+        )
+        return 2
+    print(table)
     return 0
 
 

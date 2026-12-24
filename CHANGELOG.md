@@ -80,6 +80,8 @@ the report format or a rule's behaviour.
 - ADG003 finds first-party packages up to five directories down (was three), accepts names that differ only in
   separators (`zxingcpp`, zxing-cpp), and knows the modules of openai-agents, django-filter and nvidia-ml-py. These
   were 31 of the 35 wrong findings in the new sample, `evals/releases/`.
+- `adg scan` says so when the diff changes no Python file, instead of only `gate: PASS`, and `adg eval` without
+  its dataset names the missing file instead of printing a traceback.
 
 ## 0.1.0
 

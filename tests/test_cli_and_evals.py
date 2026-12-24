@@ -280,6 +280,25 @@ def test_a_path_that_stdout_cannot_encode_is_escaped(repo: Repo, output_format: 
         assert json.loads(out)["findings"][0]["location"]["path"] == "\u049b\u0430\u043b\u0430.py"
 
 
+def test_an_empty_scan_says_that_nothing_was_checked(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    repo.write({"pyproject.toml": PYPROJECT, "app.py": "x = 1\n"})
+    repo.commit()
+    git(repo.root, "branch", "base")
+    assert main(["scan", "--base", "base", "--root", str(repo.root)]) == 0
+    empty = capsys.readouterr().out.splitlines()
+    assert empty[0].startswith("Nothing was checked: the diff changes no Python file.")
+    assert empty[1:] == ["findings: 0, files scanned: 0, gate: PASS (fail-on: high)"]
+    repo.write({"app.py": "x = 2\n"})
+    assert main(["scan", "--base", "base", "--root", str(repo.root)]) == 0
+    assert capsys.readouterr().out == "findings: 0, files scanned: 1, gate: PASS (fail-on: high)\n"
+
+
+def test_eval_without_the_dataset_says_where_it_is(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["eval", str(tmp_path / "dataset.json")]) == 2
+    err = capsys.readouterr().err
+    assert "dataset.json was not found" in err and "clone the repository" in err
+
+
 def test_eval_set_scores_and_no_false_positive_on_clean_cases() -> None:
     result = run(EVALS / "dataset.json")
     assert [c.case_id for c in result.clean_cases() if c.false_positives] == []
