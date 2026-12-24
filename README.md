@@ -25,7 +25,8 @@ With [uv](https://docs.astral.sh/uv/getting-started/installation/), in your repo
 uvx --from git+https://github.com/foxfordkz-cyber/agent-diff-guard adg scan --base origin/main
 ```
 
-Put `adg demo` in place of `adg scan --base origin/main` to get the picture above without any code of yours.
+If your default branch is not `main`, put its name there. `adg demo` in place of `adg scan --base origin/main`
+prints the picture above without any code of yours.
 Without uv, on Python 3.11 or newer: `pip install "git+https://github.com/foxfordkz-cyber/agent-diff-guard"`,
 then `adg scan --base origin/main`.
 
