@@ -1,0 +1,22 @@
+diff --git a/app/reports.py b/app/reports.py
+--- a/app/reports.py
++++ b/app/reports.py
+@@ -1,7 +1,18 @@
+ import requests
+ from fastapi import APIRouter
+ from sqlalchemy import text
+ 
+ from app.db import get_session
+ 
+ router = APIRouter()
++
++
++@router.get("/reports/{team}")
++async def team_report(team: str) -> dict[str, object]:
++    session = get_session()
++    rows = session.execute(text(f"SELECT * FROM events WHERE team = '{team}'")).all()
++    try:
++        requests.post("https://hooks.example.com/opened", json={"team": team})
++    except Exception:
++        pass
++    return {"team": team, "rows": len(rows)}

@@ -19,3 +19,16 @@ jobs:
         with:
           # a fork's pull request gets a read-only token, so the upload would fail
           upload-sarif: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+
+  # The short workflow from the README as another repository runs it: from main, with a read-only token.
+  readme-version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: foxfordkz-cyber/agent-diff-guard@main
+        with:
+          upload-sarif: false

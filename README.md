@@ -2,37 +2,75 @@
 
 [![ci](https://github.com/foxfordkz-cyber/agent-diff-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/foxfordkz-cyber/agent-diff-guard/actions/workflows/ci.yml)
 
-A pull-request check for the bugs AI coding agents tend to write: swallowed exceptions, blocking
-calls in `async def`, imports of packages that are not declared (or do not exist), SQL built with
-f-strings, request input sent to an HTTP client or a system prompt, ORM queries in loops, calls and
-retries with no timeout or stop, mutable shared state, dead or shadowed code, hard-coded keys, and
-`pickle`/`eval`/unsafe YAML.
+Checks the Python lines a pull request adds for bugs AI coding agents tend to write, and fails CI on the
+serious ones: SQL built from f-strings, swallowed exceptions, blocking calls in `async` code, calls with
+no timeout, packages nobody declared, hard-coded keys. It uses no LLM and never runs the code it checks.
 
-It reads a unified diff, parses the changed Python files with CPython's `ast`, and reports only on
-lines the diff adds. It never imports or runs the code it checks. A scan is deterministic and local:
-no network and no LLM, unless you turn on the [optional verifier](#llm-verifier).
+![Output of adg demo. A pull request adds a FastAPI route of nine lines, and adg scan reports four findings in it: SQL built from the request parameter team (high), requests.post blocking the event loop (high), the same call without a timeout (medium), and an except Exception that hides every error (medium). The gate fails and the exit code is 1.](docs/demo.svg)
+
+That example is made up. This is a real pull request, written with Claude Code and merged,
+[Dallinger 10253](https://github.com/Dallinger/Dallinger/blob/e821174c31d19d5518fd112eef4996a7fee17d74/dallinger/constraints.py#L437):
 
 ```console
-$ adg scan --base origin/main
-reports/api.py:1  ADG003 high     `reportlab_charts_pro` is not in the standard library, not a first-party package and not provided by any dependency declared in pyproject.toml, requirements*.txt or another manifest (possibly a hallucinated package).
-reports/api.py:14  ADG004 high     SQL built from non-constant `team`: pass values as bound parameters (origin not traced).
-reports/api.py:15  ADG002 high     `requests.get` blocks the event loop inside `async def team_report`: use an async client or `await asyncio.to_thread(...)`.
-reports/api.py:15  ADG008 medium   `requests.get` has no `timeout=`, and requests never times out by default.
-reports/api.py:19  ADG001 medium   `except Exception` swallows every error silently: log it, re-raise, or catch a narrower type.
-reports/api.py:24  ADG011 medium   `build_summary` is annotated `-> dict[str, object]` but its body is empty, so it returns None: implement it or remove the placeholder.
-findings: 6, files scanned: 1, gate: FAIL (fail-on: high)
+$ adg scan --base abc67abda0cedba47aaa151a5c3cd6bdb8d828e6
+dallinger/constraints.py:437  ADG008 medium   `subprocess.check_output` has no `timeout=`, so a child process that hangs blocks the caller forever.
+findings: 1, files scanned: 3, gate: WARN (fail-on: high)
 ```
 
-(Real output on eval case `c18`; reproduce with
-`adg scan --diff evals/diffs/18_c18-mixed-agent-endpoint.diff --root <fixture with the diff applied>`.)
+## Try it on your branch
 
-## Quickstart
-
-Python 3.11+. Not on PyPI yet:
+With [uv](https://docs.astral.sh/uv/getting-started/installation/), in your repository. Nothing is added to your project:
 
 ```bash
-pip install "git+https://github.com/foxfordkz-cyber/agent-diff-guard"
+uvx --from git+https://github.com/foxfordkz-cyber/agent-diff-guard adg scan --base origin/main
+```
 
+If your default branch is not `main`, put its name there. `adg demo` in place of `adg scan --base origin/main`
+prints the picture above without any code of yours.
+Without uv, on Python 3.11 or newer: `pip install "git+https://github.com/foxfordkz-cyber/agent-diff-guard"`,
+then `adg scan --base origin/main`.
+
+**Do not run `pip install agent-diff-guard`.** On PyPI that name belongs to another project.
+
+## Run it on every pull request
+
+```yaml
+# .github/workflows/adg.yml
+name: agent-diff-guard
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  adg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: foxfordkz-cyber/agent-diff-guard@main
+        with:
+          upload-sarif: false
+```
+
+The findings are in the job's log. To see them on the lines of the pull request, use the
+[version with code scanning](#github-action).
+
+## Before you rely on it
+
+- **Expect false alarms.** In the last labelled sample, from published packages, about half of the findings
+  were wrong, and the rules have not been measured on unseen code since they were corrected:
+  [numbers and method](#evaluation).
+- **It is not a proof.** It reads one function at a time and only the lines the diff adds, in `.py` files
+  only: [what it does not do](#what-it-does-not-do).
+- A finding you accept is switched off on its line, with a reason: [usage](#usage).
+
+## Usage
+
+`adg` reads a unified diff, parses the changed Python files with CPython's `ast`, and reports only on lines
+the diff adds. It never imports or runs the code it checks. A scan is deterministic and local: no network
+and no LLM, unless you turn on the [optional verifier](#llm-verifier).
+
+```bash
 # What this branch changes: work tree vs. merge-base(origin/main, HEAD)
 adg scan --base origin/main
 
@@ -329,7 +367,7 @@ agent, and nobody has checked them.
 - **Everything in the spec.** Not built: ADG008's LLM SDK client timeouts and `max_retries` check,
   ADG005's `ipaddress` sanitizer and configurable validators, ADG012's tool and MCP `description=`
   sinks and configurable sources, and the `[tool.agent-diff-guard]` configuration table.
-- **Install from PyPI.** No version has been published.
+- **Install from PyPI.** No version has been published. The package `agent-diff-guard` there is another project.
 
 ## Development
 
@@ -353,9 +391,11 @@ The version lives in `src/agent_diff_guard/__init__.py`; `pyproject.toml` reads 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds the sdist and wheel on every
 pull request and installs the wheel on Ubuntu and Windows to run a scan. Pushing a tag `v<version>`
 that matches the package version publishes to PyPI through
-[Trusted Publishing](https://docs.pypi.org/trusted-publishers/), which needs one step by the repository
-owner before the first release: on PyPI, add a pending trusted publisher for project
-`agent-diff-guard` with this repository, workflow `release.yml` and environment `pypi`. GitHub
+[Trusted Publishing](https://docs.pypi.org/trusted-publishers/), which needs two steps by the repository
+owner before the first release. The name `agent-diff-guard` has belonged to another project on PyPI since July
+2026, so choose a free one and put it in `name` in `pyproject.toml` and in the `url` in `release.yml` (the
+command stays `adg`). Then add a pending trusted publisher on PyPI for that name with this repository, workflow
+`release.yml` and environment `pypi`. GitHub
 creates the `pypi` environment on first use; adding required reviewers to it in the repository
 settings makes each upload wait for a manual approval.
 Move the changelog's "unreleased" heading to the release date before tagging.
