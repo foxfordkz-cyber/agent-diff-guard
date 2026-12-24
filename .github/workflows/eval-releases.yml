@@ -1,0 +1,35 @@
+name: eval-releases
+# The scans of evals/releases and evals/corpus on a runner. They read the code of other projects and never
+# install or run it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e .
+      - run: python evals/corpus/run.py --cache "$RUNNER_TEMP/corpus"
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e .
+      - run: python evals/releases/scan_releases.py --cache "$RUNNER_TEMP/releases" --save findings.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: findings
+          path: findings.json

@@ -7,7 +7,8 @@ from __future__ import annotations
 # Import names whose distribution is named differently, or that a distribution always brings along
 # (`starlette` with `fastapi`). Keys are import names; values are normalised distribution names, and
 # one ending in '-' matches any distribution starting with it (namespace packages, plugin families).
-# `python-x`, `pyx`, `x-python`, `x-py` and `django-x` for an import `x` need no entry (see _affixed).
+# `python-x`, `pyx`, `x-python`, `x-py` and `django-x` for an import `x` need no entry (see _affixed), nor do
+# names that differ only in separators (`zxingcpp` and zxing-cpp).
 IMPORT_TO_DIST: dict[str, tuple[str, ...]] = {
     "AppKit": ("pyobjc-", "pyobjc"),
     "Crypto": ("pycryptodome", "pycrypto"),
@@ -17,6 +18,7 @@ IMPORT_TO_DIST: dict[str, tuple[str, ...]] = {
     "PIL": ("pillow",),
     "Quartz": ("pyobjc-", "pyobjc"),
     "_pytest": ("pytest", "pytest-"),
+    "agents": ("openai-agents",),
     "airflow": ("apache-airflow", "apache-airflow-"),
     "anyio": ("httpx", "starlette", "fastapi"),
     "asgiref": ("django",),
@@ -32,6 +34,7 @@ IMPORT_TO_DIST: dict[str, tuple[str, ...]] = {
     "dateutil": ("pandas", "matplotlib", "botocore", "boto3"),
     "discord": ("discord-py", "py-cord"),
     "django": ("django-", "djangorestframework"),
+    "django_filters": ("django-filter",),
     "dns": ("dnspython",),
     "faiss": ("faiss-",),
     "fitz": ("pymupdf",),
@@ -70,6 +73,7 @@ IMPORT_TO_DIST: dict[str, tuple[str, ...]] = {
     "py": ("pytest",),
     "pytest": ("pytest-",),
     "pytest_docker_tools": ("pytest-celery",),
+    "pynvml": ("nvidia-ml-py",),
     "pythoncom": ("pywin32", "pypiwin32"),
     "pythonjsonlogger": ("python-json-logger",),
     "pywintypes": ("pywin32", "pypiwin32"),

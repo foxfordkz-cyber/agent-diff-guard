@@ -33,6 +33,8 @@ class Hunk:
     added: tuple[int, ...]  # post-image line numbers of '+' lines
     added_text: tuple[str, ...]  # and their text
     old_lines: tuple[str, ...]  # pre-image text of the hunk: its context and '-' lines, in order
+    new_lines: tuple[str, ...]  # post-image text of the hunk: its context and '+' lines, in order
+    removed: tuple[int, ...]  # post-image line numbers that '-' lines stood directly above
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,10 +50,20 @@ class FileDiff:
     def added_lines(self) -> frozenset[int]:
         return frozenset(n for h in self.hunks for n in h.added)
 
+    @property
+    def removed_above(self) -> frozenset[int]:
+        return frozenset(n for h in self.hunks for n in h.removed)
+
     def matches(self, post: str) -> bool:
         """Whether `post` has the added lines where the diff has them. If not, their numbers mean nothing:
         `post` is another version, or git decodes the file differently (`working-tree-encoding`)."""
         lines = [line.rstrip("\r") for line in post.split("\n")]
+        if not self.added_lines:  # nothing but deletions: the lines around them have to be there
+            return all(
+                [line.rstrip("\r") for line in h.new_lines] == lines[h.new_start - 1 :][: h.new_len]
+                for h in self.hunks
+                if h.new_len
+            )
         added = (pair for h in self.hunks for pair in zip(h.added, h.added_text, strict=True))
         return all(n <= len(lines) and lines[n - 1] == text.rstrip("\r") for n, text in added)
 
@@ -197,10 +209,13 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
     old_start, new_start = int(m.group(1)), int(m.group(3))
     old_len = int(m.group(2)) if m.group(2) is not None else 1
     new_len = int(m.group(4)) if m.group(4) is not None else 1
-    old_left, new_left, new_no = old_len, new_len, new_start
+    old_left, new_left = old_len, new_len
+    new_no = new_start if new_len else new_start + 1  # `+2,0` means "after line 2"
     added: list[int] = []
     added_text: list[str] = []
     old_lines: list[str] = []
+    new_lines: list[str] = []
+    removed: list[int] = []
     i += 1
     while old_left > 0 or new_left > 0:
         if i >= len(lines):
@@ -209,13 +224,17 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
         tag = body[:1]
         if tag in (" ", ""):  # some tools strip the space of an empty context line
             old_lines.append(body[1:])
+            new_lines.append(body[1:])
             old_left, new_left, new_no = old_left - 1, new_left - 1, new_no + 1
         elif tag == "-":
             old_lines.append(body[1:])
+            if new_no not in removed[-1:]:
+                removed.append(new_no)
             old_left -= 1
         elif tag == "+":
             added.append(new_no)
             added_text.append(body[1:])
+            new_lines.append(body[1:])
             new_left, new_no = new_left - 1, new_no + 1
         elif tag != "\\":  # "\ No newline at end of file" carries no line
             raise DiffParseError(i + 1, "unexpected line inside hunk")  # not its text: it can hold a secret
@@ -228,5 +247,6 @@ def _read_hunk(lines: list[str], i: int, m: re.Match[str], cur: _Builder) -> int
         next_file = lines[i].startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")
         if not next_file:
             raise DiffParseError(i + 1, "hunk has more lines than its header declares")
-    cur.hunks.append(Hunk(old_start, old_len, new_start, new_len, tuple(added), tuple(added_text), tuple(old_lines)))
+    texts = tuple(added_text), tuple(old_lines), tuple(new_lines)
+    cur.hunks.append(Hunk(old_start, old_len, new_start, new_len, tuple(added), *texts, tuple(removed)))
     return i

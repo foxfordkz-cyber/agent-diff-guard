@@ -8,13 +8,13 @@ import contextlib
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
 from agent_diff_guard import __version__, recovery
-from agent_diff_guard.detectors import DETECTORS, Hit, Module
+from agent_diff_guard.detectors import DETECTORS, Hit, Located, Module
 from agent_diff_guard.diff_parser import FileDiff, parse_unified_diff
 from agent_diff_guard.models import (
     AuditReport,
@@ -40,7 +40,7 @@ class FileSource(Protocol):
         """(file names, names of subdirectories that hold Python files) in `directory` ('' = root)."""
 
 
-PACKAGE_DEPTH = 3  # a namespace package may hold its first .py file a few levels down
+PACKAGE_DEPTH = 5  # a namespace package may hold its first .py file a few levels down
 SKIPPED_DIRS = {"node_modules", "__pycache__", "venv", "site-packages"}
 
 
@@ -109,6 +109,7 @@ def _scandir(directory: Path | os.DirEntry[str]) -> list[os.DirEntry[str]]:
         return []
 
 
+DELETED = " This line is not new: the change deleted what prevented this."
 RECOVERED_PENALTY = 0.15
 MAX_MESSAGE = 1000  # Finding.message
 NEWLINE = re.compile(r"\r\n|\r|\n")  # what ast counts as a line; str.splitlines() also splits on \f, \x85, ...
@@ -213,6 +214,68 @@ def _to_finding(hit: Hit, path: str, lines: list[str], shown: list[str]) -> tupl
     return finding, shown[start - 1]
 
 
+def _placed(tree: ast.Module) -> dict[int, tuple[str, ast.AST]]:
+    """id of each node -> (dotted path of the definitions around it, the outermost function around it or itself)."""
+    out: dict[int, tuple[str, ast.AST]] = {}
+    stack: list[tuple[ast.AST, str, ast.AST | None]] = [(node, "", None) for node in tree.body]
+    while stack:
+        node, scope, function = stack.pop()
+        out[id(node)] = scope, function or node
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            scope = f"{scope}.{node.name}"
+            function = function or (None if isinstance(node, ast.ClassDef) else node)
+        stack.extend((child, scope, function) for child in ast.iter_child_nodes(node))
+    return out
+
+
+def _caused_by_deletion(
+    detector: Callable[[Module], Iterable[Hit]],
+    module: Module,
+    base: Module,
+    old: list[Hit],  # hits on code the change did not touch
+    others: list[Hit],
+    removed: frozenset[int],
+) -> set[int]:
+    """ids of the `old` hits near a deleted line that the base version did not have: the change deleted what
+    prevented them (a `timeout=`, a `Loader=`, a check of the URL, the line that logged the error)."""
+    placed = _placed(module.tree)
+
+    def near(hit: Hit) -> bool:
+        around = placed[id(hit.node)][1] if id(hit.node) in placed else hit.node
+        spans = [(n.lineno, (n.end_lineno or n.lineno) + 1) for n in (around, hit.node) if isinstance(n, Located)]
+        return any(start < line <= end for start, end in spans for line in removed)
+
+    if not any(near(h) for h in old):  # nearly every file: the base version need not be checked
+        return set()
+
+    def unmatched(hits: list[Hit]) -> list[Hit]:
+        """Those whose code the base version did not report anywhere: a finding can move to another function."""
+        rest = []
+        for hit in hits:
+            code = ast.unparse(hit.node)
+            same = next((b for b in before if b[0].rule_id == hit.rule_id and b[1] == code), None)
+            if same is None:
+                rest.append(hit)
+            else:
+                before.remove(same)
+        return rest
+
+    before = [(h, ast.unparse(h.node)) for h in detector(base)]
+    changed = unmatched(old)  # first: a copy of the same code on an added line must not take its place
+    edited = unmatched(others)
+    # what is left in the same definition is taken for the same finding in edited code
+    was = _placed(base.tree)
+    left = Counter((h.rule_id, was[id(h.node)][0]) for h, _ in before if id(h.node) in was)
+    new = set()
+    for hit in [*edited, *changed]:
+        key = hit.rule_id, placed[id(hit.node)][0] if id(hit.node) in placed else ""
+        if left[key]:
+            left[key] -= 1
+        elif hit in changed and near(hit):
+            new.add(id(hit))
+    return new
+
+
 @dataclass
 class _FileResult:
     checked: bool = False
@@ -244,19 +307,29 @@ def _check_file(fd: FileDiff, text: str, projects: Projects) -> _FileResult:
     if (pre := fd.pre_image(text)) is not None:
         with contextlib.suppress(SyntaxError, ValueError, RecursionError, MemoryError):
             base = ast.parse(pre)
-    module = Module.build(fd.path, tree, projects.for_file(fd.path), base)
+    project = projects.for_file(fd.path)
+    module = Module.build(fd.path, tree, project, base)
+    before = Module.build(fd.path, base, project) if base is not None and fd.removed_above else None
+    removed = _ast_lines(text, fd.removed_above)
     out.ignores = ignores(text)
     lines = shown = NEWLINE.split(text)
     added = _ast_lines(text, fd.added_lines)
     for detector in DETECTORS:
         hits = list(detector(module))
+        exposed: set[int] = set()
+        if before is not None:
+            old = [h for h in hits if added.isdisjoint(range(h.node.lineno, (h.node.end_lineno or h.node.lineno) + 1))]
+            others = [h for h in hits if h not in old]
+            exposed = _caused_by_deletion(detector, module, before, old, others, removed)
         # wherever it is in the file: another rule's finding can quote the same line
         shown = blank_literals([h.secret for h in hits if h.secret is not None], shown)
         for hit in hits:
             start = hit.node.lineno
             end = hit.node.end_lineno or start
             if not any(n in added for n in range(start, end + 1)):
-                continue  # the diff did not touch this code
+                if id(hit) not in exposed:
+                    continue  # the diff did not touch this code
+                hit = replace(hit, message=hit.message + DELETED)
             if replaced and any(n in replaced for n in range(start, end + 1)):
                 continue  # the node holds replaced lines, so it may not mean what the author wrote
             finding, text_line = _to_finding(hit, fd.path, lines, shown)
@@ -282,7 +355,7 @@ def scan(diff_text: str, source: FileSource, *, fail_on: Severity = Severity.HIG
         if fd.is_binary:
             issues.append(ParseIssue(path=fd.path, message="the diff shows it as binary: use `git diff --text`"))
             continue
-        if not fd.added_lines:
+        if not fd.added_lines and not fd.removed_above:
             continue
         if fd.is_symlink:
             # Another Python file is checked under its own name. Only a plain path counts, because git can

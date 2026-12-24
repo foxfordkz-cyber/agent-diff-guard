@@ -48,7 +48,8 @@ ADG005 and ADG012 found nothing: these packages hold few web handlers and prompt
 
 The script also prints the same scores for the labelled findings that the current code still reports
 (`held_out`: 47 of 56). **That is not a precision estimate**: the findings that are gone are the
-ones the corrections were written for. A new estimate needs a set nobody has seen.
+ones the corrections were written for. The estimate on a set nobody had seen is in
+[`evals/releases/`](../releases/README.md).
 
 ## Labels
 

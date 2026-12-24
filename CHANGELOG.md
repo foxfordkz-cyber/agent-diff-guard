@@ -75,6 +75,11 @@ the report format or a rule's behaviour.
   encoding lacks, which is usual on Windows: the text report shows them as escapes.
 - The MCP server does not list directories that a symlink places outside `repo_path`, at any depth, and runs
   no program that the scanned repository's git config or hooks name.
+- A change that only deletes lines is no longer skipped: deleting a `timeout=5,` line, a `Loader=` argument or a check
+  of a URL's host is reported on the unchanged code that it protected.
+- ADG003 finds first-party packages up to five directories down (was three), accepts names that differ only in
+  separators (`zxingcpp`, zxing-cpp), and knows the modules of openai-agents, django-filter and nvidia-ml-py. These
+  were 31 of the 35 wrong findings in the new sample, `evals/releases/`.
 
 ## 0.1.0
 

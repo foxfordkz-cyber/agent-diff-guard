@@ -1,0 +1,37 @@
+django: skipped django/django: fewer than two releases
+django: took paperless-ngx/paperless-ngx v3.5.1...v3.6.3
+django: took getsentry/sentry api@4.10.1...api@4.11.0
+flask: skipped Asabeneh/30-Days-Of-Python: fewer than two releases
+flask: skipped apache/superset: 118665 added lines
+flask: skipped pallets/flask: used before
+flask: took plotly/dash v4.5.1...v4.5.2
+flask: skipped coleifer/peewee: used before
+flask: took Miserlou/Zappa 0.47.0...0.51.0
+fastapi: skipped fastapi/fastapi: used before
+fastapi: took headroomlabs-ai/headroom v0.45.0...v0.46.0
+fastapi: skipped mouredev/Hello-Python: fewer than two releases
+fastapi: took Evil0ctal/Douyin_TikTok_Download_API v5.1.12...v5.2.0
+cli: took yt-dlp/yt-dlp 2026.11.23...2026.12.12
+cli: skipped sherlock-project/sherlock: no earlier release with 1000 added lines
+cli: took Panniantong/Agent-Reach v1.6.2...v1.6.3
+llm: skipped NousResearch/hermes-agent: 153475 added lines
+llm: skipped Significant-Gravitas/AutoGPT: used before
+llm: took huggingface/transformers v5.26.0...v5.27.1
+llm: took Graphify-Labs/graphify v0.9.132...v0.9.133
+machine-learning: skipped huggingface/transformers: used before
+machine-learning: skipped pytorch/pytorch: 294560 added lines
+machine-learning: skipped rohitg00/ai-engineering-from-scratch: no earlier release with 1000 added lines
+machine-learning: skipped d2l-ai/d2l-zh: no earlier release with 1000 added lines
+machine-learning: skipped openbq-org/OpenBB: 702646 added lines
+machine-learning: skipped scikit-learn/scikit-learn: 106916 added lines
+machine-learning: skipped labmlai/annotated_deep_learning_paper_implementations: fewer than two releases
+machine-learning: took ultralytics/ultralytics v8.4.252...v8.4.254
+machine-learning: skipped keras-team/keras: 100353 added lines
+machine-learning: took deepfakes/faceswap v2.3.0...v3.0.0
+database: skipped Asabeneh/30-Days-Of-Python: fewer than two releases
+database: took sqlmapproject/sqlmap 1.9...1.10
+database: skipped Vonng/ddia: fewer than two releases
+database: took sinaptik-ai/pandas-ai v2.2.8...v3.0.0
+security: skipped swisskyrepo/PayloadsAllTheThings: no earlier release with 1000 added lines
+security: took usestrix/strix v1.8.0...v1.8.1
+security: took mitmproxy/mitmproxy v12.3.1...v12.3.2
