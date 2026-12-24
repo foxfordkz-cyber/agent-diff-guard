@@ -1,6 +1,6 @@
 name: eval-releases
-# The scans of evals/releases and evals/corpus on a runner. They read the code of other projects and never
-# install or run it.
+# The scans of evals/releases, evals/corpus and evals/pull_requests on a runner. They read the code of other
+# projects and never install or run it.
 
 on:
   workflow_dispatch:
@@ -33,3 +33,16 @@ jobs:
         with:
           name: findings
           path: findings.json
+  pull-requests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -e .
+      - run: python evals/mistakes/run.py
+      - run: python evals/pull_requests/run.py --cache "$RUNNER_TEMP/pull-requests"
+        env:
+          GH_TOKEN: ${{ github.token }}  # reads public repositories only
