@@ -208,7 +208,9 @@ has been made yet: the adapter is tested against a fake client.
 
 ## How it works
 
-- **Diff-scoped.** A finding is reported only when the code it points at overlaps a `+` line.
+- **Diff-scoped.** A finding is reported when the code it points at overlaps a `+` line, or when the change deletes
+  a line in the same call or function and the base version did not have the finding: a deleted `timeout=5,`, a
+  deleted check of the URL's host.
 - **Input.** `git diff` with renames, deletions, binary files, mode-only changes, quoted and non-ASCII
   paths, plain `diff -u`, CRLF and Windows `\` separators. `--base` gives the same diff whatever the user's
   git config (`diff.noprefix`, `diff.mnemonicPrefix`, …) or `.gitattributes` say about diffs (`-diff`,
@@ -235,8 +237,8 @@ has been made yet: the adapter is tested against a fake client.
 
 ## Evaluation
 
-Three sets, each for a different question: do the rules do what they say, what do they find in agents'
-pull requests, and how often are they wrong on ordinary code. None of them tells how accurate this
+Four sets for three questions: do the rules do what they say, what do they find in agents' pull requests, and
+how often are they wrong on ordinary code (the last two sets). None of them tells how accurate this
 version is on your code.
 
 ### Synthetic cases
@@ -299,15 +301,28 @@ packages were chosen before anyone saw a finding in them. The last sample, `held
 
 ADG001, ADG002, ADG008 and ADG009 were right 40 times of 40. The others were mostly wrong: ADG003 3 of 6,
 ADG004 2 of 10, ADG006 0 of 10, ADG007 0 of 1, ADG010 2 of 10, ADG011 1 of 10. The false-positive classes the
-sample showed have been corrected since: 31 of its 91 findings are gone, one of them a correct one. But
-**the rules have not been measured on unseen code after those corrections**, so expect false alarms,
-above all from ADG003, which is 341 of the 478 findings in `held_out` that would fail the default gate.
-`--fail-on critical` leaves only hard-coded keys (ADG006) and prompt injection into calls with tools
-(ADG012).
+sample showed were corrected after it: 31 of its 91 findings are gone, one of them a correct one.
 
-These packages are mature code written mostly by people, so this says nothing about recall, or about how
-often agents make these mistakes. In both labelled sets the labels come from one reader, an AI coding
-agent, and nobody has checked them.
+### Releases of public projects
+
+[`evals/releases/`](evals/releases/README.md) measured the corrected rules on code they had not seen: 16 release
+diffs of 8 kinds of project (122,820 added lines), chosen by a rule committed before the first scan. All 113
+findings were labelled:
+
+| Findings | |
+|---|---|
+| Not wrong: the message is true and its advice can be followed | 78 of 113 (0.69, 95% interval 0.60 to 0.77) |
+| Not wrong, of those that would fail the default gate | 29 of 62 (0.47, 95% interval 0.35 to 0.59) |
+| Real: worth a change in review | 22 of 113 (0.19, 95% interval 0.13 to 0.28) |
+
+32 of the 35 wrong ones were ADG003 on an import that was declared or first-party. The two causes behind 31 of
+them are fixed, which leaves 78 of 82 not wrong on the same sample. **That second number is not independent**: the
+rules were changed on this sample. Expect false alarms, above all from ADG003. `--fail-on critical` leaves only
+hard-coded keys (ADG006) and prompt injection into calls with tools (ADG012).
+
+The packages and releases are code of established projects, so they say nothing about recall, or about how often
+agents make these mistakes. In all three labelled sets the labels come from one reader, an AI coding agent, and
+nobody has checked them.
 
 ## What it does not do
 
