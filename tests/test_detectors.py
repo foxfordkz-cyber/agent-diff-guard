@@ -1657,3 +1657,22 @@ def test_handlers_that_another_file_registers(scan_change: ScanChange) -> None:
         ("ADG009", "auth.py", 12),
     ]
     assert [(f.location.path, f.location.start_line) for f in only(report, "ADG005")] == [("covers.py", 10)]
+
+
+def test_adg007_a_related_manager_with_a_name_of_its_own(scan_change: ScanChange) -> None:
+    code = src("""
+        from .models import Team
+
+        def overview(request, extra):
+            teams = Team.objects.filter(org=request.org).prefetch_related("members")
+            for team in teams:
+                print(team.tickets.filter(status="open").count())
+                print(team.members.all(), team.members.count())  # both use what was prefetched
+                print(team.settings.get("color"), team.name.count("a"))
+            for row in Team.objects.values("name"):
+                print(row.filter(None).count())
+            for other in extra:
+                print(other.tickets.filter(status="open").count())
+            return {t.pk: t.tickets.order_by("-opened").first() for t in Team.objects.all()}
+    """)
+    assert hits(scan_change({"teams.py": code})) == [("ADG007", 7), ("ADG007", 14)]
