@@ -1615,3 +1615,45 @@ def test_adg006_a_key_in_a_header_and_a_signing_key(scan_change: ScanChange) -> 
     report = scan_change({"client.py": code})
     assert hits(report) == [("ADG006", 3), ("ADG006", 5)]
     assert value[::-1] not in report.model_dump_json()
+
+
+def test_handlers_that_another_file_registers(scan_change: ScanChange) -> None:
+    fastapi = src("""
+        from typing import Annotated
+
+        from fastapi import Depends, Header
+        from .db import get_db
+
+        CONTEXT = {}
+
+        def authenticate(token: str = Header()):
+            CONTEXT["user"] = token
+
+        def audit(entry: str, db: Annotated[object, Depends(get_db)]):
+            CONTEXT["last"] = entry
+
+        def helper(entry: str, db=None):
+            CONTEXT["last"] = entry
+    """)
+    django = src("""
+        import functools
+
+        import requests
+        from django.contrib.auth.decorators import login_required
+        from django.views.decorators.http import require_http_methods
+
+        @login_required
+        @require_http_methods(["POST"])
+        def cover(request):
+            return requests.get(request.POST["url"], timeout=5)
+
+        @functools.cache
+        def fetch(request):
+            return requests.get(request.POST["url"], timeout=5)
+    """)
+    report = scan_change({"auth.py": fastapi, "covers.py": django})
+    assert [(f.rule_id.value, f.location.path, f.location.start_line) for f in only(report, "ADG009")] == [
+        ("ADG009", "auth.py", 9),
+        ("ADG009", "auth.py", 12),
+    ]
+    assert [(f.location.path, f.location.start_line) for f in only(report, "ADG005")] == [("covers.py", 10)]
