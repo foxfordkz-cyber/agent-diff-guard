@@ -30,7 +30,7 @@ GITHUB_REPO = re.compile(r"github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?(?:[/#?\"]|$)
 
 
 def gh(path: str) -> Any:
-    done = subprocess.run(["gh", "api", path], capture_output=True, encoding="utf-8")
+    done = subprocess.run(["gh", "api", path], capture_output=True, encoding="utf-8", timeout=120)
     if done.returncode:
         raise LookupError(done.stderr.strip().splitlines()[-1])
     return json.loads(done.stdout)

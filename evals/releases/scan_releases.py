@@ -24,8 +24,8 @@ from typing import Any
 from agent_diff_guard.engine import DirSource, scan
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "real"))
-from run import ratio  # noqa: E402 - evals/real/run.py: the same interval for every evaluation
+sys.path.insert(0, str(HERE.parent))
+from real.run import ratio  # noqa: E402 - the same interval for every evaluation
 
 SEED = 20261224
 SAMPLE = 150
@@ -41,7 +41,7 @@ Row = dict[str, Any]
 def git(repo: Path, *args: str) -> str:
     # The attributes of a scanned repository can name a filter; Git LFS is the one a user may have configured.
     env = {**os.environ, "GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
-    done = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env)
+    done = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env, timeout=900)
     return done.stdout.decode("utf-8", errors="replace")
 
 
