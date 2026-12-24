@@ -1675,4 +1675,4 @@ def test_adg007_a_related_manager_with_a_name_of_its_own(scan_change: ScanChange
                 print(other.tickets.filter(status="open").count())
             return {t.pk: t.tickets.order_by("-opened").first() for t in Team.objects.all()}
     """)
-    assert hits(scan_change({"teams.py": code})) == [("ADG007", 7), ("ADG007", 14)]
+    assert hits(scan_change({"teams.py": code})) == [("ADG007", 6), ("ADG007", 13)]
