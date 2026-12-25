@@ -92,6 +92,8 @@ the report format or a rule's behaviour.
   when another file registers it.
 - ADG007 reports queries through a related manager with a name of its own (`team.tickets.filter(...).count()`) when the
   loop runs over `Model.objects...`.
+- `adg scan` says so when the diff changes no Python file, instead of only `gate: PASS`, and `adg eval` without
+  its dataset names the missing file instead of printing a traceback.
 
 ## 0.1.0
 
