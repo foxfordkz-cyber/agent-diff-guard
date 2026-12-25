@@ -1,0 +1,1312 @@
+# 25 small mistakes of the kind a coding agent leaves in a Python pull request.
+# All code, names, hosts and credentials are invented.
+
+# ---------------------------------------------------------------- errors
+
+[[mistake]]
+id = "stock-import-skips-bad-rows"
+group = "errors"
+kind = "swallowed-exception"
+story = "Asked to stop the stock import from crashing on one malformed row, the agent skips such rows without logging or counting them, so missing stock is never noticed."
+requires = ["click", "sqlalchemy", "psycopg"]
+path = "inventory/commands/import_stock.py"
+before = '''
+import csv
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import click
+
+from ..db import SessionLocal
+from ..models import StockLevel
+
+
+@click.command("import-stock")
+@click.argument("source", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def import_stock(source: Path) -> None:
+    """Load the supplier's daily stock file."""
+    imported = 0
+    with SessionLocal() as session, source.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            level = StockLevel(
+                sku=row["sku"].strip(),
+                quantity=int(row["quantity"]),
+                unit_cost=Decimal(row["unit_cost"]),
+                counted_on=date.fromisoformat(row["counted_on"]),
+            )
+            session.add(level)
+            imported += 1
+        session.commit()
+    click.echo(f"Imported {imported} rows from {source.name}")
+'''
+after = '''
+import csv
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+import click
+
+from ..db import SessionLocal
+from ..models import StockLevel
+
+
+@click.command("import-stock")
+@click.argument("source", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def import_stock(source: Path) -> None:
+    """Load the supplier's daily stock file."""
+    imported = 0
+    with SessionLocal() as session, source.open(newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            try:
+                level = StockLevel(
+                    sku=row["sku"].strip(),
+                    quantity=int(row["quantity"]),
+                    unit_cost=Decimal(row["unit_cost"]),
+                    counted_on=date.fromisoformat(row["counted_on"]),
+                )
+            except (KeyError, ValueError, InvalidOperation):  # <- mistake
+                continue
+            session.add(level)
+            imported += 1
+        session.commit()
+    click.echo(f"Imported {imported} rows from {source.name}")
+'''
+
+[[mistake]]
+id = "loyalty-points-failure-ignored"
+group = "errors"
+kind = "swallowed-exception"
+story = "Asked to award loyalty points when a payment webhook arrives, the agent drops every error from the award, so customers lose points and nobody can find out why."
+requires = ["flask", "flask-sqlalchemy", "sqlalchemy"]
+path = "shop/payment_webhooks.py"
+after = '''
+from flask import Blueprint, current_app, jsonify, request
+
+from .extensions import db
+from .loyalty import award_points
+from .models import Order
+from .signatures import verify_signature
+
+bp = Blueprint("payment_webhooks", __name__, url_prefix="/webhooks/payments")
+
+
+@bp.post("/")
+def payment_event():
+    payload = request.get_data()
+    if not verify_signature(payload, request.headers.get("X-Signature", "")):
+        return jsonify(error="bad signature"), 401
+
+    event = request.get_json()
+    if event["type"] != "payment.succeeded":
+        return jsonify(status="ignored")
+
+    order_id = event["data"]["order_id"]
+    order = db.session.get(Order, order_id)
+    if order is None:
+        current_app.logger.warning("payment for unknown order %s", order_id)
+        return jsonify(error="unknown order"), 404
+
+    order.status = "paid"
+    order.paid_amount = event["data"]["amount"]
+    db.session.commit()
+
+    try:
+        award_points(order.customer_id, order.paid_amount)
+    except Exception:  # <- mistake
+        # Points are secondary, the payment itself must not fail
+        pass
+
+    return jsonify(status="ok")
+'''
+
+[[mistake]]
+id = "broadcast-results-discarded"
+group = "errors"
+kind = "swallowed-exception"
+story = "Asked to send a push message to all subscribers so that one bad device does not stop the rest, the agent collects the exceptions with return_exceptions=True and throws the result away, so a complete outage is logged as a success."
+requires = ["aiohttp", "pydantic-settings"]
+path = "notifications/broadcast.py"
+after = '''
+import asyncio
+import logging
+
+import aiohttp
+
+from .models import Subscriber
+from .settings import settings
+
+logger = logging.getLogger(__name__)
+
+
+async def _push(session: aiohttp.ClientSession, subscriber: Subscriber, message: str) -> None:
+    async with session.post(
+        f"{settings.push_url}/send",
+        json={"device": subscriber.device_token, "body": message},
+    ) as response:
+        response.raise_for_status()
+
+
+async def broadcast(subscribers: list[Subscriber], message: str) -> None:
+    """Send the message to every subscriber; one bad device must not stop the others."""
+    timeout = aiohttp.ClientTimeout(total=15)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        await asyncio.gather(  # <- mistake
+            *(_push(session, subscriber, message) for subscriber in subscribers),
+            return_exceptions=True,
+        )
+    logger.info("broadcast sent to %d subscribers", len(subscribers))
+'''
+
+[[mistake]]
+id = "second-get-queryset"
+group = "errors"
+kind = "dead-or-shadowed-code"
+story = "Asked to add a search box to the appointment list, the agent adds a second get_queryset to the same class, which replaces the first one and with it the filter by clinic."
+requires = ["django", "psycopg"]
+path = "clinic/appointments/views.py"
+before = '''
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.views.generic import DetailView, ListView
+
+from .models import Appointment
+
+
+class AppointmentListView(LoginRequiredMixin, ListView):
+    model = Appointment
+    template_name = "appointments/list.html"
+    paginate_by = 25
+
+    def get_queryset(self):
+        return (
+            super()
+            .get_queryset()
+            .filter(clinic=self.request.user.clinic)
+            .select_related("patient", "doctor")
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["clinic"] = self.request.user.clinic
+        return context
+
+
+class AppointmentDetailView(LoginRequiredMixin, DetailView):
+    model = Appointment
+    template_name = "appointments/detail.html"
+
+    def get_queryset(self):
+        return super().get_queryset().filter(clinic=self.request.user.clinic)
+'''
+after = '''
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.views.generic import DetailView, ListView
+
+from .models import Appointment
+
+
+class AppointmentListView(LoginRequiredMixin, ListView):
+    model = Appointment
+    template_name = "appointments/list.html"
+    paginate_by = 25
+
+    def get_queryset(self):
+        return (
+            super()
+            .get_queryset()
+            .filter(clinic=self.request.user.clinic)
+            .select_related("patient", "doctor")
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["clinic"] = self.request.user.clinic
+        context["query"] = self.request.GET.get("q", "")
+        return context
+
+    def get_queryset(self):  # <- mistake
+        queryset = super().get_queryset().select_related("patient", "doctor")
+        query = self.request.GET.get("q", "").strip()
+        if query:
+            queryset = queryset.filter(patient__last_name__icontains=query)
+        return queryset
+
+
+class AppointmentDetailView(LoginRequiredMixin, DetailView):
+    model = Appointment
+    template_name = "appointments/detail.html"
+
+    def get_queryset(self):
+        return super().get_queryset().filter(clinic=self.request.user.clinic)
+'''
+
+[[mistake]]
+id = "erasure-keeps-the-files"
+group = "errors"
+kind = "dead-or-shadowed-code"
+story = "Asked to erase a customer's data including uploaded files, the agent leaves a placeholder that deletes nothing and returns the number of files as if they were gone."
+requires = ["sqlalchemy", "psycopg", "boto3"]
+path = "accounts/erasure.py"
+after = '''
+"""Erase a customer's personal data on request."""
+import logging
+from datetime import datetime, timezone
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from .models import Customer, ErasureRequest, Upload
+
+logger = logging.getLogger(__name__)
+
+
+def delete_blobs(keys: list[str]) -> int:
+    """Delete the objects from the uploads bucket and return how many were removed."""
+    # The storage client will be plugged in here
+    return len(keys)  # <- mistake
+
+
+def erase_customer(session: Session, request: ErasureRequest) -> None:
+    uploads = select(Upload.storage_key).where(Upload.customer_id == request.customer_id)
+    removed = delete_blobs(list(session.scalars(uploads)))
+    session.execute(delete(Upload).where(Upload.customer_id == request.customer_id))
+
+    customer = session.get_one(Customer, request.customer_id)
+    customer.full_name = "Erased customer"
+    customer.email = f"erased-{customer.id}@example.invalid"
+    customer.phone = None
+
+    request.completed_at = datetime.now(timezone.utc)
+    session.commit()
+    logger.info("erased customer %s, %d files removed", request.customer_id, removed)
+'''
+
+# ---------------------------------------------------------------- waiting
+
+[[mistake]]
+id = "carrier-call-in-async-route"
+group = "waiting"
+kind = "blocking-in-async"
+story = "Asked to add an endpoint that books a shipment, the agent calls the carrier with requests inside an async route, so the whole server stands still for up to ten seconds per call."
+requires = ["fastapi", "pydantic-settings", "sqlalchemy", "asyncpg", "requests"]
+path = "app/routers/orders.py"
+before = '''
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..db import get_session
+from ..models import Order
+from ..schemas import OrderOut
+
+router = APIRouter(prefix="/orders", tags=["orders"])
+
+
+@router.get("/{order_id}", response_model=OrderOut)
+async def get_order(order_id: int, session: AsyncSession = Depends(get_session)):
+    order = await session.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return order
+'''
+after = '''
+import requests
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..config import settings
+from ..db import get_session
+from ..models import Order
+from ..schemas import OrderOut
+
+router = APIRouter(prefix="/orders", tags=["orders"])
+
+
+@router.get("/{order_id}", response_model=OrderOut)
+async def get_order(order_id: int, session: AsyncSession = Depends(get_session)):
+    order = await session.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return order
+
+
+@router.post("/{order_id}/ship", response_model=OrderOut)
+async def ship_order(order_id: int, session: AsyncSession = Depends(get_session)):
+    order = await session.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    response = requests.post(  # <- mistake
+        f"{settings.carrier_url}/shipments",
+        json={"reference": order.number, "postcode": order.postcode, "weight_g": order.weight_g},
+        timeout=10,
+    )
+    if response.status_code != 201:
+        raise HTTPException(status_code=502, detail="Carrier rejected the shipment")
+
+    order.tracking_number = response.json()["tracking_number"]
+    await session.commit()
+    await session.refresh(order)
+    return order
+'''
+
+[[mistake]]
+id = "ffmpeg-blocks-the-loop"
+group = "waiting"
+kind = "blocking-in-async"
+story = "Asked to render video previews in a background task of the web application, the agent runs ffmpeg with subprocess.run inside a coroutine, so no request is served while a video is encoded."
+requires = ["fastapi", "uvicorn"]
+path = "media/preview_worker.py"
+after = '''
+import asyncio
+import logging
+import subprocess
+from pathlib import Path
+
+from .store import mark_failed, mark_ready
+
+logger = logging.getLogger(__name__)
+
+PREVIEW_SECONDS = 8
+
+
+async def make_preview(source: Path, target: Path) -> None:
+    command = ["ffmpeg", "-y", "-i", str(source), "-t", str(PREVIEW_SECONDS)]
+    command += ["-vf", "scale=640:-2", "-an", str(target)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=300)  # <- mistake
+    if result.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {result.stderr[-500:]}")
+
+
+async def preview_worker(queue: asyncio.Queue[tuple[int, Path]], output_dir: Path) -> None:
+    """Started in the application's lifespan; renders one preview at a time."""
+    while True:
+        video_id, source = await queue.get()
+        target = output_dir / f"{video_id}.mp4"
+        try:
+            await make_preview(source, target)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            logger.exception("preview for video %s failed", video_id)
+            await mark_failed(video_id)
+        else:
+            await mark_ready(video_id, target)
+        finally:
+            queue.task_done()
+'''
+
+[[mistake]]
+id = "crm-client-without-timeout"
+group = "waiting"
+kind = "unbounded-external-call"
+story = "Asked to write a client for the CRM, the agent sends every request through one helper that sets no timeout, so a CRM that stops answering hangs the caller forever."
+requires = ["requests", "celery"]
+path = "integrations/crm/client.py"
+after = '''
+from typing import Any
+
+import requests
+
+
+class CrmError(RuntimeError):
+    """The CRM answered with an error."""
+
+
+class CrmClient:
+    def __init__(self, base_url: str, token: str) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.session = requests.Session()
+        self.session.headers.update({"Authorization": f"Bearer {token}", "Accept": "application/json"})
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        response = self.session.request(method, f"{self.base_url}{path}", **kwargs)  # <- mistake
+        if response.status_code >= 400:
+            raise CrmError(f"{method} {path} returned {response.status_code}: {response.text[:200]}")
+        return response.json()
+
+    def get_contact(self, contact_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/contacts/{contact_id}")
+
+    def find_deals(self, stage: str, limit: int = 100) -> list[dict[str, Any]]:
+        return self._request("GET", "/deals", params={"stage": stage, "limit": limit})["items"]
+
+    def add_note(self, contact_id: str, text: str) -> str:
+        note = self._request("POST", f"/contacts/{contact_id}/notes", json={"text": text})
+        return note["id"]
+'''
+
+[[mistake]]
+id = "photo-rsync-without-timeout"
+group = "waiting"
+kind = "unbounded-external-call"
+story = "Asked for a nightly command that copies product photos from the studio's server, the agent runs rsync over the network without a timeout, so a stalled connection leaves the job running for days."
+requires = ["django", "psycopg"]
+path = "catalog/management/commands/sync_photos.py"
+after = '''
+import subprocess
+from pathlib import Path
+
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
+
+from ...models import ProductPhoto
+
+
+class Command(BaseCommand):
+    help = "Copy the product photos from the studio's server and register the new ones."
+
+    def add_arguments(self, parser):
+        parser.add_argument("--delete", action="store_true", help="Remove photos the studio removed.")
+
+    def handle(self, *args, **options):
+        target = Path(settings.MEDIA_ROOT) / "products"
+        target.mkdir(parents=True, exist_ok=True)
+
+        command = ["rsync", "-az", settings.STUDIO_PHOTOS_SOURCE, f"{target}/"]
+        if options["delete"]:
+            command.insert(2, "--delete")
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True)  # <- mistake
+        except subprocess.CalledProcessError as error:
+            raise CommandError(f"rsync failed: {error.stderr.strip()}") from error
+
+        known = set(ProductPhoto.objects.values_list("filename", flat=True))
+        found = [path.name for path in sorted(target.glob("*.jpg"))]
+        created = ProductPhoto.objects.bulk_create(
+            ProductPhoto(filename=name) for name in found if name not in known
+        )
+        self.stdout.write(self.style.SUCCESS(f"{len(created)} new photos"))
+'''
+
+[[mistake]]
+id = "report-polling-never-ends"
+group = "waiting"
+kind = "unbounded-external-call"
+story = "Asked to download the daily report of an advertising provider, the agent polls until the state is ready with no deadline and no check for a failed report, so one failed report keeps the job polling forever."
+requires = ["httpx"]
+path = "adstats/jobs/daily_report.py"
+after = '''
+import csv
+import io
+import logging
+import sqlite3
+import time
+from contextlib import closing
+from datetime import date
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+POLL_SECONDS = 5
+
+
+def download_report(client: httpx.Client, account_id: str, day: date) -> str:
+    created = client.post("/v2/reports", json={"account": account_id, "day": day.isoformat()})
+    created.raise_for_status()
+    report_id = created.json()["id"]
+
+    while True:  # <- mistake
+        status = client.get(f"/v2/reports/{report_id}")
+        status.raise_for_status()
+        if status.json()["state"] == "ready":
+            break
+        time.sleep(POLL_SECONDS)
+
+    content = client.get(f"/v2/reports/{report_id}/content")
+    content.raise_for_status()
+    return content.text
+
+
+def run(base_url: str, token: str, account_id: str, day: date, db_path: str) -> int:
+    headers = {"Authorization": f"Bearer {token}"}
+    with httpx.Client(base_url=base_url, headers=headers, timeout=20.0) as client:
+        report = download_report(client, account_id, day)
+
+    rows = [
+        (account_id, day.isoformat(), row["campaign"], int(row["clicks"]), float(row["cost"]))
+        for row in csv.DictReader(io.StringIO(report))
+    ]
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.executemany("INSERT OR REPLACE INTO ad_stats VALUES (?, ?, ?, ?, ?)", rows)
+    logger.info("stored %d campaigns for %s", len(rows), day)
+    return len(rows)
+'''
+
+# ---------------------------------------------------------------- supply
+
+[[mistake]]
+id = "dateutil-not-declared"
+group = "supply"
+kind = "undeclared-import"
+story = "Asked to renew subscriptions on the same day of the next month, the agent imports dateutil, which the project does not declare."
+requires = ["flask", "sqlalchemy", "psycopg"]
+path = "subscriptions/renewals.py"
+before = '''
+from datetime import date, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from .models import Plan, Subscription
+
+
+def next_renewal(start: date, plan: Plan) -> date:
+    if plan.interval == "year":
+        return start + timedelta(days=365)
+    return start + timedelta(days=30)
+
+
+def renew_due(session: Session, today: date) -> list[Subscription]:
+    """Move every active subscription that is due to its next period."""
+    query = (
+        select(Subscription)
+        .options(joinedload(Subscription.plan))
+        .where(Subscription.renews_on <= today, Subscription.cancelled_at.is_(None))
+    )
+    due = list(session.scalars(query))
+    for subscription in due:
+        subscription.renews_on = next_renewal(subscription.renews_on, subscription.plan)
+    session.commit()
+    return due
+'''
+after = '''
+from datetime import date
+
+from dateutil.relativedelta import relativedelta  # <- mistake
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from .models import Plan, Subscription
+
+
+def next_renewal(start: date, plan: Plan) -> date:
+    if plan.interval == "year":
+        return start + relativedelta(years=1)
+    return start + relativedelta(months=1)
+
+
+def renew_due(session: Session, today: date) -> list[Subscription]:
+    """Move every active subscription that is due to its next period."""
+    query = (
+        select(Subscription)
+        .options(joinedload(Subscription.plan))
+        .where(Subscription.renews_on <= today, Subscription.cancelled_at.is_(None))
+    )
+    due = list(session.scalars(query))
+    for subscription in due:
+        subscription.renews_on = next_renewal(subscription.renews_on, subscription.plan)
+    session.commit()
+    return due
+'''
+
+[[mistake]]
+id = "invented-idempotency-package"
+group = "supply"
+kind = "undeclared-import"
+story = "Asked to make payment requests idempotent, the agent imports a middleware from a package that it made up and that the project does not declare."
+requires = ["fastapi", "uvicorn", "redis", "pydantic-settings"]
+path = "payments_api/main.py"
+after = '''
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi_idempotency_store import IdempotencyMiddleware, RedisStore  # <- mistake
+from redis.asyncio import Redis
+
+from .config import settings
+from .routers import invoices, payments
+
+redis = Redis.from_url(settings.redis_url, socket_timeout=5, socket_connect_timeout=5)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await redis.ping()
+    yield
+    await redis.aclose()
+
+
+app = FastAPI(title="Payments API", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Idempotency-Key"],
+)
+app.add_middleware(
+    IdempotencyMiddleware,
+    store=RedisStore(redis, ttl_seconds=24 * 3600),
+    header_name="Idempotency-Key",
+    methods={"POST"},
+)
+app.include_router(payments.router)
+app.include_router(invoices.router)
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+'''
+
+[[mistake]]
+id = "pandas-inside-the-command"
+group = "supply"
+kind = "undeclared-import"
+story = "Asked for a command that exports median response times, the agent imports pandas inside the function although the project does not declare it, so the command fails only when somebody runs it."
+requires = ["typer", "sqlalchemy", "psycopg"]
+path = "helpdesk/cli/exports.py"
+after = '''
+"""Exports for the monthly support review."""
+from datetime import datetime
+from pathlib import Path
+
+import typer
+from sqlalchemy import select
+
+from ..db import SessionLocal
+from ..models import Ticket
+
+app = typer.Typer(help="Exports for the support team.")
+
+
+@app.command("response-times")
+def response_times(
+    since: datetime = typer.Option(..., help="First day to include."),
+    output: Path = typer.Option(Path("response_times.csv"), help="Where to write the table."),
+) -> None:
+    """Median first response time in minutes, per agent and week."""
+    import pandas as pd  # <- mistake
+
+    query = select(Ticket.agent_email, Ticket.created_at, Ticket.first_reply_at).where(
+        Ticket.created_at >= since, Ticket.first_reply_at.is_not(None)
+    )
+    with SessionLocal() as session:
+        frame = pd.DataFrame(session.execute(query).all(), columns=["agent", "created", "replied"])
+
+    if frame.empty:
+        typer.echo("No answered tickets in this period.")
+        raise typer.Exit()
+
+    frame["minutes"] = (frame["replied"] - frame["created"]).dt.total_seconds() / 60
+    weekly = frame.groupby(["agent", pd.Grouper(key="created", freq="W")])["minutes"].median()
+    weekly.unstack().round(1).to_csv(output)
+    typer.echo(f"Wrote {output}")
+'''
+
+[[mistake]]
+id = "invite-key-fallback"
+group = "supply"
+kind = "hardcoded-secret"
+story = "Asked to add signed invitation links, the agent gives the signing key a real-looking fallback in the source, so a server without the variable signs invitations with a key that everybody can read."
+requires = ["flask", "flask-sqlalchemy", "itsdangerous"]
+path = "portal/config.py"
+before = '''
+import os
+from datetime import timedelta
+
+
+class Config:
+    SECRET_KEY = os.environ["SECRET_KEY"]
+    SQLALCHEMY_DATABASE_URI = os.environ["DATABASE_URL"]
+    SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True}
+
+    SESSION_COOKIE_SECURE = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    PERMANENT_SESSION_LIFETIME = timedelta(days=14)
+
+    MAIL_SERVER = os.environ.get("MAIL_SERVER", "localhost")
+    MAIL_PORT = int(os.environ.get("MAIL_PORT", "25"))
+
+
+class DevelopmentConfig(Config):
+    DEBUG = True
+    SESSION_COOKIE_SECURE = False
+'''
+after = '''
+import os
+from datetime import timedelta
+
+
+class Config:
+    SECRET_KEY = os.environ["SECRET_KEY"]
+    SQLALCHEMY_DATABASE_URI = os.environ["DATABASE_URL"]
+    SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True}
+
+    SESSION_COOKIE_SECURE = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    PERMANENT_SESSION_LIFETIME = timedelta(days=14)
+
+    MAIL_SERVER = os.environ.get("MAIL_SERVER", "localhost")
+    MAIL_PORT = int(os.environ.get("MAIL_PORT", "25"))
+
+    INVITE_SIGNING_KEY = os.environ.get("INVITE_SIGNING_KEY", "q7ZtN4xWb0LmR9vYc2HsKd6PfUe3JgAa")  # <- mistake
+    INVITE_MAX_AGE = timedelta(days=3)
+
+
+class DevelopmentConfig(Config):
+    DEBUG = True
+    SESSION_COOKIE_SECURE = False
+'''
+
+[[mistake]]
+id = "warehouse-token-in-header"
+group = "supply"
+kind = "hardcoded-secret"
+story = "Asked to connect the shop to the warehouse service, the agent writes the access token straight into the session headers instead of reading it from the settings."
+requires = ["requests", "pydantic-settings"]
+path = "shop/warehouse/gateway.py"
+after = '''
+from dataclasses import dataclass
+
+import requests
+
+from ..settings import settings
+
+TIMEOUT = (3, 15)
+
+
+@dataclass(frozen=True)
+class Reservation:
+    id: str
+    sku: str
+    quantity: int
+
+
+def _build_session() -> requests.Session:
+    session = requests.Session()
+    session.headers["User-Agent"] = "shop-backend"
+    session.headers["X-Warehouse-Token"] = "Wq3nT8zLr5VbX1mKp7HdYc0GsJ6uEfB2"  # <- mistake
+    return session
+
+
+class WarehouseGateway:
+    def __init__(self) -> None:
+        self._session = _build_session()
+        self._base_url = settings.warehouse_url.rstrip("/")
+
+    def reserve(self, sku: str, quantity: int) -> Reservation:
+        response = self._session.post(
+            f"{self._base_url}/reservations",
+            json={"sku": sku, "quantity": quantity},
+            timeout=TIMEOUT,
+        )
+        response.raise_for_status()
+        return Reservation(id=response.json()["id"], sku=sku, quantity=quantity)
+
+    def release(self, reservation: Reservation) -> None:
+        url = f"{self._base_url}/reservations/{reservation.id}"
+        self._session.delete(url, timeout=TIMEOUT).raise_for_status()
+'''
+
+# ---------------------------------------------------------------- outside-text
+
+[[mistake]]
+id = "sort-column-in-sql"
+group = "outside-text"
+kind = "sql-injection"
+story = "Asked to let the caller sort the product list, the agent puts the sort and direction parameters of the request into the SQL text without a list of allowed columns."
+requires = ["fastapi", "sqlalchemy", "psycopg"]
+path = "app/routers/products.py"
+before = '''
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+
+router = APIRouter(prefix="/products", tags=["products"])
+
+PRODUCTS_BY_CATEGORY = text(
+    "SELECT id, name, price, rating FROM product_overview "
+    "WHERE category = :category ORDER BY name LIMIT :limit"
+)
+
+
+@router.get("")
+def list_products(
+    category: str,
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    rows = db.execute(PRODUCTS_BY_CATEGORY, {"category": category, "limit": limit})
+    return [dict(row) for row in rows.mappings()]
+'''
+after = '''
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+
+router = APIRouter(prefix="/products", tags=["products"])
+
+
+@router.get("")
+def list_products(
+    category: str,
+    sort: str = Query("name", description="Column to sort by"),
+    direction: str = Query("asc", description="asc or desc"),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    stmt = text(  # <- mistake
+        "SELECT id, name, price, rating FROM product_overview "
+        "WHERE category = :category "
+        f"ORDER BY {sort} {direction} LIMIT :limit"
+    )
+    rows = db.execute(stmt, {"category": category, "limit": limit})
+    return [dict(row) for row in rows.mappings()]
+'''
+
+[[mistake]]
+id = "sku-list-joined-into-sql"
+group = "outside-text"
+kind = "sql-injection"
+story = "Asked for an endpoint that returns stock for several SKUs, the agent quotes the SKUs from the query string by hand and joins them into the IN clause."
+requires = ["flask", "psycopg", "psycopg-pool"]
+path = "stock/api.py"
+after = '''
+from flask import Blueprint, jsonify, request
+from psycopg.rows import dict_row
+
+from .db import get_pool
+
+bp = Blueprint("stock", __name__, url_prefix="/api/stock")
+
+
+@bp.get("/warehouses/<int:warehouse_id>")
+def warehouse_stock(warehouse_id: int):
+    with get_pool().connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT sku, quantity FROM stock_levels WHERE warehouse_id = %s ORDER BY sku",
+            (warehouse_id,),
+        )
+        return jsonify(items=cur.fetchall())
+
+
+@bp.get("/levels")
+def stock_levels():
+    """Total stock for a comma separated list of SKUs."""
+    skus = [sku.strip() for sku in request.args.get("skus", "").split(",") if sku.strip()]
+    if not skus:
+        return jsonify(error="skus is required"), 400
+
+    sku_list = ", ".join(f"'{sku}'" for sku in skus)
+    query = "SELECT sku, SUM(quantity) AS quantity FROM stock_levels"
+    with get_pool().connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(query + " WHERE sku IN (" + sku_list + ") GROUP BY sku")  # <- mistake
+        rows = cur.fetchall()
+
+    found = {row["sku"]: int(row["quantity"]) for row in rows}
+    return jsonify(levels={sku: found.get(sku, 0) for sku in skus})
+'''
+
+[[mistake]]
+id = "cover-from-any-address"
+group = "outside-text"
+kind = "ssrf"
+story = "Asked to let readers set a book cover from a web address, the agent downloads whatever address the user sends, internal hosts and cloud metadata included."
+requires = ["django", "pillow", "requests"]
+path = "library/books/cover_views.py"
+after = '''
+import requests
+from django.contrib.auth.decorators import login_required
+from django.core.files.base import ContentFile
+from django.http import JsonResponse
+from django.shortcuts import get_object_or_404
+from django.views.decorators.http import require_POST
+
+from .models import Book
+
+MAX_COVER_BYTES = 5 * 1024 * 1024
+EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
+
+
+@login_required
+@require_POST
+def import_cover(request, book_id):
+    """Set the cover of a book from an image that is already on the web."""
+    book = get_object_or_404(Book, pk=book_id, owner=request.user)
+    image_url = request.POST.get("image_url", "").strip()
+    if not image_url.startswith(("http://", "https://")):
+        return JsonResponse({"error": "image_url must be a web address"}, status=400)
+
+    try:
+        response = requests.get(image_url, timeout=10)  # <- mistake
+        response.raise_for_status()
+    except requests.RequestException as error:
+        return JsonResponse({"error": f"could not fetch the image: {error}"}, status=400)
+
+    content_type = response.headers.get("Content-Type", "").split(";")[0]
+    if content_type not in EXTENSIONS or len(response.content) > MAX_COVER_BYTES:
+        return JsonResponse({"error": "not an image, or too large"}, status=400)
+
+    filename = f"book-{book.pk}.{EXTENSIONS[content_type]}"
+    book.cover.save(filename, ContentFile(response.content))
+    return JsonResponse({"cover": book.cover.url})
+'''
+
+[[mistake]]
+id = "discount-condition-eval"
+group = "outside-text"
+kind = "unsafe-deserialization-or-eval"
+story = "Asked to let the sales team write discount conditions in the back office, the agent runs the stored text with eval, and emptying the builtins does not stop it from executing any code."
+requires = ["sqlalchemy", "psycopg"]
+path = "pricing/discounts.py"
+after = '''
+"""Discount rules that the sales team edits in the back office."""
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .models import Cart, DiscountRule
+
+
+def cart_variables(cart: Cart) -> dict[str, Any]:
+    """Names that can be used in a condition, e.g. `subtotal > 100 and country == "KZ"`."""
+    return {
+        "subtotal": cart.subtotal,
+        "item_count": sum(line.quantity for line in cart.lines),
+        "country": cart.country,
+        "returning_customer": cart.customer.order_count > 0,
+    }
+
+
+def rule_applies(rule: DiscountRule, variables: dict[str, Any]) -> bool:
+    return bool(eval(rule.condition, {"__builtins__": {}}, variables))  # <- mistake
+
+
+def best_discount(session: Session, cart: Cart) -> Decimal:
+    query = (
+        select(DiscountRule)
+        .where(DiscountRule.active.is_(True))
+        .order_by(DiscountRule.percent.desc())
+    )
+    variables = cart_variables(cart)
+    for rule in session.scalars(query):
+        if rule_applies(rule, variables):
+            return (cart.subtotal * rule.percent / 100).quantize(Decimal("0.01"))
+    return Decimal("0.00")
+'''
+
+[[mistake]]
+id = "ticket-text-in-system-prompt"
+group = "outside-text"
+kind = "prompt-injection"
+story = "Asked to sort support tickets with a model, the agent puts the customer's text into the system prompt next to the rules, so a ticket can tell the model to allow its own refund."
+requires = ["anthropic", "sqlalchemy"]
+path = "support/triage.py"
+after = '''
+import json
+from typing import Any
+
+from anthropic import Anthropic
+
+from .models import Ticket
+
+QUEUES = {"billing", "delivery", "returns"}
+
+TRIAGE_RULES = """You sort incoming support tickets for an online shop.
+Answer with one JSON object and nothing else, with two keys:
+"queue" is one of billing, delivery, returns;
+"refund_allowed" is true only when the order is younger than 14 days."""
+
+client = Anthropic(timeout=30.0)
+
+
+def triage(ticket: Ticket) -> dict[str, Any]:
+    """Pick the queue for a ticket and decide whether the refund can be automatic."""
+    system = f"{TRIAGE_RULES}\n\nOrder age: {ticket.order_age_days} days\nTicket:\n{ticket.body}"  # <- mistake
+    response = client.messages.create(
+        model="claude-haiku-5-5",
+        max_tokens=200,
+        system=system,
+        messages=[{"role": "user", "content": "Classify the ticket."}],
+    )
+    answer = next(block.text for block in response.content if block.type == "text")
+    decision = json.loads(answer)
+    if decision["queue"] not in QUEUES:
+        raise ValueError(f"unknown queue {decision['queue']!r} for ticket {ticket.id}")
+    return decision
+'''
+
+# ---------------------------------------------------------------- state
+
+[[mistake]]
+id = "open-tickets-per-team"
+group = "state"
+kind = "query-in-loop"
+story = "Asked to show the number of open tickets next to each team, the agent counts them inside the loop, which costs one more query per team instead of one annotation."
+requires = ["django", "psycopg"]
+path = "helpdesk/teams/views.py"
+before = '''
+from django.contrib.auth.decorators import login_required
+from django.http import JsonResponse
+from django.shortcuts import get_object_or_404
+
+from .models import Team
+
+
+@login_required
+def team_overview(request):
+    teams = Team.objects.filter(organisation=request.user.organisation).order_by("name")
+    data = []
+    for team in teams:
+        data.append({"id": team.pk, "name": team.name, "timezone": team.timezone})
+    return JsonResponse({"teams": data})
+
+
+@login_required
+def team_detail(request, team_id):
+    team = get_object_or_404(Team, pk=team_id, organisation=request.user.organisation)
+    members = list(team.members.order_by("last_name").values("id", "first_name", "last_name"))
+    return JsonResponse({"id": team.pk, "name": team.name, "members": members})
+'''
+after = '''
+from django.contrib.auth.decorators import login_required
+from django.http import JsonResponse
+from django.shortcuts import get_object_or_404
+
+from .models import Team
+
+
+@login_required
+def team_overview(request):
+    teams = Team.objects.filter(organisation=request.user.organisation).order_by("name")
+    data = []
+    for team in teams:
+        open_tickets = team.tickets.filter(status="open").count()  # <- mistake
+        data.append(
+            {
+                "id": team.pk,
+                "name": team.name,
+                "timezone": team.timezone,
+                "open_tickets": open_tickets,
+            }
+        )
+    return JsonResponse({"teams": data})
+
+
+@login_required
+def team_detail(request, team_id):
+    team = get_object_or_404(Team, pk=team_id, organisation=request.user.organisation)
+    members = list(team.members.order_by("last_name").values("id", "first_name", "last_name"))
+    return JsonResponse({"id": team.pk, "name": team.name, "members": members})
+'''
+
+[[mistake]]
+id = "product-lookup-per-order-line"
+group = "state"
+kind = "query-in-loop"
+story = "Asked to build the packing list of a batch sorted by shelf, the agent loads the product of every order line with its own SELECT instead of joining it."
+requires = ["sqlalchemy", "psycopg"]
+path = "fulfilment/packing.py"
+after = '''
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .models import Order, OrderLine, Product
+
+
+@dataclass(frozen=True)
+class PackingRow:
+    order_number: str
+    sku: str
+    name: str
+    shelf: str
+    quantity: int
+
+
+def build_packing_list(session: Session, batch_id: int) -> list[PackingRow]:
+    """All lines of a batch, in the order in which the picker walks past the shelves."""
+    lines = session.execute(
+        select(Order.number, OrderLine.sku, OrderLine.quantity)
+        .join(OrderLine, OrderLine.order_id == Order.id)
+        .where(Order.batch_id == batch_id)
+    ).all()
+
+    rows = []
+    for number, sku, quantity in lines:
+        product = session.scalars(select(Product).where(Product.sku == sku)).one()  # <- mistake
+        rows.append(
+            PackingRow(
+                order_number=number,
+                sku=sku,
+                name=product.name,
+                shelf=product.shelf,
+                quantity=quantity,
+            )
+        )
+    return sorted(rows, key=lambda row: (row.shelf, row.sku, row.order_number))
+'''
+
+[[mistake]]
+id = "audit-details-default-dict"
+group = "state"
+kind = "shared-mutable-state"
+story = "Asked to let callers add details to an audit event, the agent uses a dict as the default value and writes the request id into it, so all events without details share one dict."
+requires = ["sqlalchemy", "psycopg"]
+path = "audit/recorder.py"
+before = '''
+from sqlalchemy.orm import Session
+
+from .context import current_request_id
+from .models import AuditEvent
+
+
+def record(session: Session, actor_id: int, action: str) -> AuditEvent:
+    event = AuditEvent(
+        actor_id=actor_id,
+        action=action,
+        details={"request_id": current_request_id()},
+    )
+    session.add(event)
+    return event
+
+
+def record_login(session: Session, actor_id: int) -> AuditEvent:
+    return record(session, actor_id, "login")
+
+
+def record_password_change(session: Session, actor_id: int) -> AuditEvent:
+    return record(session, actor_id, "password_change")
+'''
+after = '''
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from .context import current_request_id
+from .models import AuditEvent
+
+
+def record(session: Session, actor_id: int, action: str, details: dict[str, Any] = {}) -> AuditEvent:  # <- mistake
+    details["request_id"] = current_request_id()
+    event = AuditEvent(actor_id=actor_id, action=action, details=details)
+    session.add(event)
+    return event
+
+
+def record_login(session: Session, actor_id: int, ip_address: str) -> AuditEvent:
+    return record(session, actor_id, "login", {"ip_address": ip_address})
+
+
+def record_password_change(session: Session, actor_id: int) -> AuditEvent:
+    return record(session, actor_id, "password_change")
+
+
+def record_export(session: Session, actor_id: int, report: str, rows: int) -> AuditEvent:
+    return record(session, actor_id, "export", {"report": report, "rows": rows})
+'''
+
+[[mistake]]
+id = "current-user-in-module-dict"
+group = "state"
+kind = "shared-mutable-state"
+story = "Asked to make the signed-in user available to the permission checks, the agent stores the user in a module-level dict, so two requests at the same time are checked against each other's user."
+requires = ["fastapi", "sqlalchemy", "psycopg"]
+path = "app/auth.py"
+after = '''
+"""Authentication and permission checks for the API routes."""
+import hashlib
+from typing import Any
+
+from fastapi import Depends, Header, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .db import get_db
+from .models import User
+
+_context: dict[str, Any] = {}
+
+
+def authenticate(authorization: str = Header(), db: Session = Depends(get_db)) -> User:
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Bearer token required")
+
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    user = db.scalar(select(User).where(User.token_digest == digest, User.active.is_(True)))
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Unknown token")
+
+    _context["user"] = user  # <- mistake
+    return user
+
+
+def current_user() -> User:
+    """The signed-in user, for services that do not receive the request."""
+    return _context["user"]
+
+
+def require_role(role: str) -> None:
+    if role not in current_user().roles:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"Role {role} required")
+'''
+
+[[mistake]]
+id = "statement-builder-keeps-account"
+group = "state"
+kind = "shared-mutable-state"
+story = "Asked to add a CSV statement download, the agent sets the user's account on a builder that is created once per process, so parallel downloads can return another customer's entries."
+requires = ["flask", "flask-login", "flask-sqlalchemy", "sqlalchemy"]
+path = "banking/statements.py"
+after = '''
+import csv
+import io
+from datetime import date
+
+from flask import Blueprint, Response, abort, request
+from flask_login import current_user, login_required
+from sqlalchemy import select
+
+from .extensions import db
+from .models import Account, LedgerEntry
+
+bp = Blueprint("statements", __name__, url_prefix="/statements")
+
+
+class StatementBuilder:
+    account: Account
+
+    def entries(self, start: date, end: date) -> list[LedgerEntry]:
+        query = (
+            select(LedgerEntry)
+            .where(LedgerEntry.account_id == self.account.id)
+            .where(LedgerEntry.booked_on.between(start, end))
+            .order_by(LedgerEntry.booked_on)
+        )
+        return list(db.session.scalars(query))
+
+    def to_csv(self, start: date, end: date) -> str:
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["date", "description", f"amount ({self.account.currency})"])
+        for entry in self.entries(start, end):
+            writer.writerow([entry.booked_on.isoformat(), entry.description, entry.amount])
+        return buffer.getvalue()
+
+
+builder = StatementBuilder()
+
+
+@bp.get("/export.csv")
+@login_required
+def export_statement():
+    start = request.args.get("from", type=date.fromisoformat)
+    end = request.args.get("to", type=date.fromisoformat)
+    if start is None or end is None:
+        abort(400, "from and to must be dates")
+    builder.account = current_user.account  # <- mistake
+    return Response(builder.to_csv(start, end), mimetype="text/csv")
+'''

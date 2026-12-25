@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Protocol
 
 from agent_diff_guard import __version__, recovery
-from agent_diff_guard.detectors import DETECTORS, Hit, Located, Module
+from agent_diff_guard.detectors import DETECTORS, Hit, Located, Module, hardcoded_secret
 from agent_diff_guard.diff_parser import FileDiff, parse_unified_diff
 from agent_diff_guard.models import (
     AuditReport,
@@ -27,7 +27,7 @@ from agent_diff_guard.models import (
     ToolInfo,
     expected_gate,
 )
-from agent_diff_guard.project import Projects, is_test_code
+from agent_diff_guard.project import Projects, is_test_code, is_test_data
 from agent_diff_guard.rules import RULES
 from agent_diff_guard.suppression import Ignore, ignores
 
@@ -314,7 +314,8 @@ def _check_file(fd: FileDiff, text: str, projects: Projects) -> _FileResult:
     out.ignores = ignores(text)
     lines = shown = NEWLINE.split(text)
     added = _ast_lines(text, fd.added_lines)
-    for detector in DETECTORS:
+    # nothing in sample input runs, so only a leaked key matters there
+    for detector in (hardcoded_secret,) if is_test_data(fd.path) else DETECTORS:
         hits = list(detector(module))
         exposed: set[int] = set()
         if before is not None:

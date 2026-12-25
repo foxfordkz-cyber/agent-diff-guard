@@ -207,9 +207,9 @@ def test_a_plugin_tree_whose_first_python_files_lie_deep_is_first_party(repo: Re
 
 
 def test_distributions_whose_module_has_another_name(repo: Repo) -> None:
-    dists = ["openai-agents[litellm]>=0.19", "django-filter", "nvidia-ml-py", "zxing-cpp~=3.1"]
+    dists = ["openai-agents[litellm]>=0.19", "django-filter", "nvidia-ml-py", "zxing-cpp~=3.1", "toolz>=0.12"]
     pre = {"pyproject.toml": f'[project]\nname = "x"\ndependencies = {json.dumps(dists)}\n'}
-    code = "import agents\nimport django_filters\nimport pynvml\nimport zxingcpp\nimport zxing_turbo\n"
+    code = "import agents\nimport django_filters\nimport pynvml\nimport zxingcpp\nimport zxing_turbo\nimport tlz\n"
     assert undeclared(_scan(repo, {"app.py": code}, pre)) == {"zxing_turbo": Severity.HIGH}
 
 
@@ -268,3 +268,12 @@ def test_a_manifest_that_cannot_be_read_does_not_hide_python_files(
     ]
     assert report.files_scanned == ["app.py", "sub/b.py"] and report.gate == "fail"
     assert [p.path for p in report.parse_issues] == ([name] if reported else [])
+
+
+def test_a_vendored_copy_of_another_project_is_not_held_to_this_manifest(repo: Repo) -> None:
+    # pip's copy of urllib3 has an optional module for pyOpenSSL, which pip must not declare
+    code = "import OpenSSL.SSL\nimport made_up_package\n"
+    new = {"src/pip/_vendor/urllib3/contrib/pyopenssl.py": code, "third_party/x/y.py": code, "shop/vendor/api.py": code}
+    report = _scan(repo, new, {"pyproject.toml": BARE})
+    assert {f.location.path for f in report.findings} == {"shop/vendor/api.py"}
+    assert undeclared(report) == {"OpenSSL": Severity.HIGH, "made_up_package": Severity.HIGH}

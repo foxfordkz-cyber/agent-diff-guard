@@ -57,9 +57,12 @@ The findings are in the job's log. To see them on the lines of the pull request,
 
 ## Before you rely on it
 
-- **Expect false alarms.** On 16 releases of public projects that the rules had not seen, 35 of 113 findings were
-  wrong, and 33 of the 62 that would fail a build. The two main causes are fixed since, but not measured on
-  new code: [numbers and method](#evaluation).
+- **Expect false alarms.** On 60 merged pull requests of 20 well-known projects that the rules had not seen, 7 of 14
+  findings were wrong and the other 7 not worth a change. Two pull requests would have been stopped, both wrongly.
+  On 16 releases, 35 of 113 findings were wrong. The causes are fixed since, but not measured on new code:
+  [numbers and method](#evaluation).
+- **Expect misses.** Of 25 mistakes written by an agent that did not know the rules, 13 were found. Repairs made for these
+  very mistakes bring it to 18 of 25, which is not a measurement: [what is still missed](evals/mistakes/README.md#result).
 - **It is not a proof.** It reads one function at a time and only what the diff changes, in `.py`
   files only: [what it does not do](#what-it-does-not-do).
 - A finding you accept is switched off on its line, with a reason: [usage](#usage).
@@ -111,8 +114,8 @@ is in [ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md).
 | ADG003 | unresolvable-import | Absolute imports whose top-level module is not stdlib, not in the repository (looked up next to the file and in every directory above it, so monorepos work) and not provided by a dependency declared in `pyproject.toml`, `setup.py` (parsed, not run), `setup.cfg`, `tox.ini`, `Pipfile`, `environment.yml`, requirements files or the file's own `# /// script` block. Names are compared per PEP 503 with a table of known mismatches (`yaml`→`PyYAML`, …). A dependency added in the same diff counts. High for an unknown name ("possibly a hallucinated package") and for a well-known package the module needs to load; medium when imported lazily; low in tests and when only the lockfile has it. | Relative and optional imports (`TYPE_CHECKING`, platform checks, a `try` that catches `ImportError`, `importorskip`); repositories with no manifest, or whose dependencies are computed. No PyPI lookup: a real package missing from the built-in list of well-known names is reported like an unknown one. |
 | ADG004 | sql-injection-string-built-query | First argument of `.execute/.executemany/.executescript/.exec_driver_sql/.raw`, `sqlalchemy.text`, `pandas.read_sql*` that is an f-string, `%`-format, `.format()` or `+` splicing a non-constant value, directly or through the last `name = ...` above the call in the same function. High; medium when only a table or other name from an attribute or constant is spliced in (`{self.table}`), since a name cannot be a bound parameter. | Parameterised queries; literals, constants, local variables that only hold them, and numbers; text without any SQL word (`runner.execute(f"install {x}")`). **Not** `q += value` or values that flow through other calls. No request taint yet, so confidence is 0.6. |
 | ADG005 | ssrf-unvalidated-url | In a request handler (FastAPI/Flask route, FastAPI dependency, Django view): a value from a handler parameter or the request object (`request.args`, `await request.json()`, …) that reaches the URL argument of `requests`/`httpx` functions, `requests.Session`/`httpx.Client`/`aiohttp.ClientSession`/`urllib3.PoolManager` methods or `urllib.request.urlopen/Request`, through f-strings, `+`, `join`, containers and calls. `pydantic.HttpUrl` is not a check. High, confidence 0.75; the message says when redirects are enabled and when the response goes back to the caller. | URLs whose literal prefix fixes the host (`f"https://api.example.com/{id}"`, a module constant `API = "https://…"`); relative paths on a client with a constant `base_url`; a URL whose `urlsplit/urlparse(u).hostname` or `httpx.URL(u).host` is checked against a module-level literal allowlist, before the call with a `raise`/`return` or around it; parameters typed `int`/`bool`/`UUID`/`Literal`/enum or injected with `Depends`. **Not** URLs that pass through module state or another function's parameters, `ipaddress` checks, or the spec's configurable validators. A validator in another function looks like any call, so its result stays tainted (a false positive). |
-| ADG006 | hardcoded-secret | String literals of ≥ 16 characters and ≥ 3.5 bits/char entropy assigned to a name, keyword, dict key or `os.getenv`/`os.environ.get` default whose name matches `secret`, `token`, `api_key`, `password`, `private_key`, `access_key` or `client_secret`; keys with the shape of AWS, GitHub, GitLab, Slack, Anthropic, OpenAI, Stripe, Google, Hugging Face or npm, and private keys with a body, anywhere. Critical; in tests only a vendor's key is, the rest is medium. The value is blanked in the snippets of every rule and is not in the fingerprint. | Placeholders and values that say they are made up (`your-…`, `changeme`, `fake-…`, `${…}`), public keys (`phc_…`, `pk_live_…`), URLs and paths, names ending `_url/_path/_file/_name/_header/_field`, hash/digest names, words in tests. `.env` files are not scanned (only `.py`). |
-| ADG007 | orm-query-in-loop | Inside a `for` loop or comprehension: a Django query (`Model.objects…` with `get/first/count/exists/…`, related `*_set` managers, a queryset iterated or passed to `list()` in the loop) or a SQLAlchemy session call (`execute/scalars/scalar/get/query`) that uses the loop variable or a value derived from it. High when a request handler loops over an unbounded `.all()`, else medium. | Queries batched with `__in=` / `.in_()`; queries that do not depend on the loop variable; loops over a literal of at most 5 items. **Not** lazy relationship access (`order.customer.name`), which needs model metadata. |
+| ADG006 | hardcoded-secret | String literals of ≥ 16 characters and ≥ 3.5 bits/char entropy assigned to a name, keyword, dict key, item (`headers["X-Api-Key"] = …`) or `os.getenv`/`os.environ.get` default whose name matches `secret`, `token`, `api_key`, `password`, `private_key`, `access_key`, `signing_key`, `encryption_key` or `client_secret`; keys with the shape of AWS, GitHub, GitLab, Slack, Anthropic, OpenAI, Stripe, Google, Hugging Face or npm, and private keys with a body, anywhere. Critical; in tests only a vendor's key is, the rest is medium. The value is blanked in the snippets of every rule and is not in the fingerprint. | Placeholders and values that say they are made up (`your-…`, `changeme`, `fake-…`, `${…}`), public keys (`phc_…`, `pk_live_…`), URLs and paths, names ending `_url/_path/_file/_name/_header/_field`, hash/digest names, words in tests. `.env` files are not scanned (only `.py`). |
+| ADG007 | orm-query-in-loop | Inside a `for` loop or comprehension: a Django query (`Model.objects…` with `get/first/count/exists/…`, related `*_set` managers, `row.<name>.filter(…)…` and the like on a row of a `Model.objects…` loop, a queryset iterated or passed to `list()` in the loop) or a SQLAlchemy session call (`execute/scalars/scalar/get/query`) that uses the loop variable or a value derived from it. High when a request handler loops over an unbounded `.all()`, else medium. | Queries batched with `__in=` / `.in_()`; queries that do not depend on the loop variable; loops over a literal of at most 5 items. **Not** lazy relationship access (`order.customer.name`), which needs model metadata. |
 | ADG008 | unbounded-external-call | High: tenacity `@retry`, `Retrying`, `AsyncRetrying` without `stop=` or with `stop=stop_never`; `backoff.on_exception/on_predicate` without `max_tries`/`max_time`; a `while True` loop with an external call (HTTP, subprocess, socket, database or SDK client) inside a `try` whose handler swallows the error, with no attempt counter or clock deadline compared in the loop. Medium: `requests` functions and `Session` methods without `timeout=` or with `timeout=None`; `httpx` with an explicit `timeout=None`; `urllib.request.urlopen` without a timeout; `subprocess.run/call/check_call/check_output` without `timeout=`; `psycopg`/`psycopg2.connect` without `connect_timeout`. Diff rule, medium: the change removes an explicit `timeout=`, `connect_timeout=`, `stop=`, `max_tries=` or `max_time=` from a call that had it in the base version, even where the library has a default. | Calls that forward `**kwargs`; `httpx` with no timeout argument (5 s default); a DSN that is not a literal. **Not built:** the spec's LLM SDK client check (`OpenAI()`/`Anthropic()` without `timeout=`) and `max_retries` above 5. **Not** a timeout parameter whose default is `None` (`requests.get(url, timeout=timeout)` looks bounded). |
 | ADG009 | mutable-default-or-shared-state | A mutable default (`[]`, `{}`, `set()`, `list()`, `dict()`, `defaultdict()`, `deque()`, …) on a line the diff adds: high when the function mutates or returns it, else medium. A request handler that writes module-level mutable state (`CACHE[k] = v`, `SEEN.add(x)`) or a `global` name: medium. | Defaults on signatures the diff does not touch; `None` and tuple defaults; FastAPI route and dependency defaults, which are copied per request. **Not** writes made through a helper function the handler calls. |
 | ADG010 | unsafe-deserialization-or-eval | `pickle/dill/marshal/jsonpickle/shelve` loads, `pandas.read_pickle`, `yaml.load` without a safe loader (`FullLoader` counts as unsafe), `yaml.unsafe_load/full_load`, `eval/exec` of a non-literal, `torch.load(weights_only=False)`, `numpy.load(allow_pickle=True)`. High (origin not traced); medium for a YAML loader the project defines in another file. | `yaml.safe_load`, safe loaders and classes built on them, `ast.literal_eval`, `json.loads`, `eval("1 + 1")`, `pickle.loads(pickle.dumps(x))`, `exec` in `setup.py`; test code, except `yaml.load` without a loader. |
@@ -120,7 +123,8 @@ is in [ARCHITECTURE_SPEC.md](ARCHITECTURE_SPEC.md).
 | ADG012 | prompt-injection-sink | Request input, HTTP response bodies or vector-store results (`similarity_search*`, `get_relevant_documents`) that reach `system=` of `*.messages.create/stream`, a `system`/`developer` message in `*.chat.completions.create/parse/stream` (inline or in a list assigned above the call), `instructions=` of `*.responses.create`, any `system_instruction=`, LangChain `SystemMessage` or a `("system", …)` tuple in `ChatPromptTemplate.from_messages`. High; critical when the same call passes `tools=`. Confidence 0.75. | Literals and module constants, values through `int()`/`len()` and the like, `Literal`/enum parameters, outside text in `user` messages. **Not** message lists built with `.append()`, tool or MCP `description=` strings, or the spec's configurable sources. Sinks are matched by call shape (`.messages.create`), not by client type. |
 
 In test code (`tests/`, `test_*.py`, `conftest.py`, …) findings are one severity level milder. ADG003 and
-ADG006 set their own levels there, and ADG010 mostly skips it.
+ADG006 set their own levels there, and ADG010 mostly skips it. In sample input for tests (`tests/data/`,
+`testdata/`, but not the test modules in there) only ADG006 reports, because such a file is read and never run.
 
 ## Integrations
 
@@ -275,9 +279,9 @@ has been made yet: the adapter is tested against a fake client.
 
 ## Evaluation
 
-Four sets for three questions: do the rules do what they say, what do they find in agents' pull requests, and
-how often are they wrong on ordinary code (the last two sets). None of them tells how accurate this
-version is on your code.
+Six sets for four questions: do the rules do what they say, what do they find in agents' pull requests, how often
+are they wrong on ordinary code (three sets), and what do they miss. None of them tells how accurate this version is on
+your code.
 
 ### Synthetic cases
 
@@ -358,9 +362,31 @@ them are fixed, which leaves 78 of 82 not wrong on the same sample. **That secon
 rules were changed on this sample. Expect false alarms, above all from ADG003. `--fail-on critical` leaves only
 hard-coded keys (ADG006) and prompt injection into calls with tools (ADG012).
 
-The packages and releases are code of established projects, so they say nothing about recall, or about how often
-agents make these mistakes. In all three labelled sets the labels come from one reader, an AI coding agent, and
-nobody has checked them.
+### Merged pull requests
+
+[`evals/pull_requests/`](evals/pull_requests/README.md) measured the rules again after those corrections, on single pull
+requests: 60 of them, from 20 projects (web, data, command line, async) that no other set uses, 15,406 added lines,
+chosen by a rule committed before the first scan:
+
+| Findings | First scan | After the repairs, not independent |
+|---|---|---|
+| Not wrong | 7 of 14 (0.50, 95% interval 0.27 to 0.73) | 7 of 7 |
+| Right: worth a change in review | 0 of 14 | 0 of 7 |
+| Pull requests stopped by the default gate | 2 of 60, both wrongly | 0 of 60 |
+
+**Only the first scan is a measurement.** The rules were then changed because of these very findings, so 7 of 7 shows
+that the repairs work, not how often the tool is wrong on your code.
+
+### Missed mistakes
+
+[`evals/mistakes/`](evals/mistakes/README.md): 25 small mistakes, written by an AI agent that had not seen the rules and
+committed before the first scan. Found: 13 of 25 (0.52, 95% interval 0.33 to 0.70). **Only that is a measurement.** It is
+18 of 25 now, after repairs made for five of these very mistakes, which says nothing about other mistakes.
+`python evals/mistakes/run.py` repeats the count.
+
+The packages, releases and merged pull requests are code of established projects, so they say nothing about recall, or
+about how often agents make these mistakes. In all four labelled sets the labels come from one reader, an AI coding
+agent, and nobody has checked them.
 
 ## What it does not do
 

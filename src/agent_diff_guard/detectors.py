@@ -21,7 +21,7 @@ from typing import TypeGuard
 from agent_diff_guard.frameworks import Function, module_bindings, request_handlers
 from agent_diff_guard.models import RuleId, Severity
 from agent_diff_guard.packages import WELL_KNOWN
-from agent_diff_guard.project import BUILD_SCRIPTS, ProjectContext, is_test_code
+from agent_diff_guard.project import BUILD_SCRIPTS, ProjectContext, is_test_code, is_third_party_copy
 from agent_diff_guard.taint import Taint
 
 Located = ast.expr | ast.stmt | ast.ExceptHandler  # nodes that carry line and column info
@@ -313,6 +313,8 @@ def _undeclared(m: Module, top: str, eager: bool) -> tuple[Severity, str]:
 
 def unresolvable_import(m: Module) -> Iterator[Hit]:
     if not m.project.checkable:  # nothing to compare with: every third-party import would be a false alarm
+        return
+    if is_third_party_copy(m.path):  # its needs are in its own manifest, which is not copied with it
         return
     optional = _skipped_when_missing(m)
     for node, eager in _required_imports(m):
@@ -763,7 +765,9 @@ def ssrf_unvalidated_url(m: Module) -> Iterator[Hit]:
 
 # --------------------------------------------------------------------------- ADG006
 
-SECRET_NAME = re.compile(r"(?i)(secret|token|api[_-]?key|passw(or)?d|private[_-]?key|access[_-]?key|client[_-]?secret)")
+SECRET_NAME = re.compile(
+    r"(?i)(secret|token|api[_-]?key|passw(or)?d|(private|access|signing|encryption)[_-]?key|client[_-]?secret)"
+)
 NOT_SECRET_NAME = re.compile(
     r"(?i)(_url|_path|_file|_name|_header|_field)$|sha\d*|md5|digest|checksum|hash|etag|fingerprint"
     r"|(page|continuation|next|sync)_?token$"  # pagination cursors
@@ -842,7 +846,7 @@ def _vendor_key(value: str) -> bool:
 
 
 def _named_literals(m: Module) -> Iterator[tuple[str, ast.Constant]]:
-    """(name, literal) pairs: assignments, keyword arguments, dict items and env-lookup defaults."""
+    """(name, literal) pairs: assignments (also to an item), keyword arguments, dict items and env-lookup defaults."""
     for node in ast.walk(m.tree):
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None and _is_str(node.value):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -851,6 +855,8 @@ def _named_literals(m: Module) -> Iterator[tuple[str, ast.Constant]]:
                     yield t.id, node.value
                 elif isinstance(t, ast.Attribute):
                     yield t.attr, node.value
+                elif isinstance(t, ast.Subscript) and (item := _str_value(t.slice)) is not None:
+                    yield item, node.value  # `session.headers["X-Api-Key"] = "..."`
         elif isinstance(node, ast.Call):
             for k in node.keywords:
                 if k.arg and isinstance(k.value, ast.Constant):
@@ -1032,9 +1038,29 @@ def _is_batched(call: ast.expr, dependent: set[str]) -> bool:
 SET_ONLY = {"isdisjoint", "issubset", "issuperset", "discard", "pop", "copy", "symmetric_difference"}
 
 
-def _query_calls(nodes: list[ast.AST], models: set[str], sessions: set[str]) -> Iterator[ast.expr]:
-    """Outermost calls of each method chain that runs a query: a Django terminal method on
-    `Model.objects...`, a related manager `obj.<name>_set...`, or a SQLAlchemy session method."""
+# Manager methods that go to the database even when the relation was prefetched, unlike `all()` and `count()`
+ALWAYS_QUERY = {"filter", "exclude", "order_by", "annotate", "aggregate", "values", "values_list", "earliest", "latest"}
+
+
+def _rows(fn: Function, loop: Loop, models: set[str]) -> set[str]:
+    """Names that hold one model instance per iteration: `for team in Team.objects...`, also through a name."""
+    sources = [(loop.target, loop.iter)] if isinstance(loop, ast.For | ast.AsyncFor) else []
+    if not isinstance(loop, ast.For | ast.AsyncFor):
+        sources = [(g.target, g.iter) for g in loop.generators]
+    found = set()
+    for target, source in sources:
+        if isinstance(source, ast.Name):
+            source = _last_assignment(fn, source.id, loop.lineno) or source
+        root, attrs = _chain(source)
+        rows = isinstance(root, ast.Name) and root.id in models and attrs[:1] == ["objects"]
+        if rows and isinstance(target, ast.Name) and not {"values", "values_list"} & set(attrs):
+            found.add(target.id)
+    return found
+
+
+def _query_calls(nodes: list[ast.AST], models: set[str], sessions: set[str], rows: set[str]) -> Iterator[ast.expr]:
+    """Outermost calls of each method chain that runs a query: a Django terminal method on `Model.objects...`,
+    a related manager (`obj.<name>_set...`, or `row.<name>.filter(...)...`), or a SQLAlchemy session method."""
     receivers = set()
     for n in nodes:
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
@@ -1048,6 +1074,7 @@ def _query_calls(nodes: list[ast.AST], models: set[str], sessions: set[str]) -> 
             continue
         django = root.id in models and attrs[0] == "objects" and attrs[-1] in DJANGO_TERMINAL
         related = len(attrs) > 1 and attrs[0].endswith("_set") and attrs[1] not in SET_ONLY
+        related |= root.id in rows and not ALWAYS_QUERY.isdisjoint(attrs[1:2]) and attrs[-1] in DJANGO_TERMINAL
         if django or related or (root.id in sessions and attrs[0] in SA_EXECUTE):
             yield n
 
@@ -1090,7 +1117,8 @@ def orm_query_in_loop(m: Module) -> Iterator[Hit]:
                 continue
             dependent = _loop_dependent(nodes, bound)
             unbounded = id(fn) in handlers and any(_iterates_all(i) for i in iterables)
-            queries = [*_query_calls(nodes, models, sessions), *_queryset_iterations(nodes, models)]
+            rows = _rows(fn, loop, models)
+            queries = [*_query_calls(nodes, models, sessions, rows), *_queryset_iterations(nodes, models)]
             for q in queries:
                 if id(q) in reported or not _names(q) & dependent or _is_batched(q, dependent):
                     continue
