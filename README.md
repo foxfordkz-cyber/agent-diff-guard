@@ -61,8 +61,8 @@ The findings are in the job's log. To see them on the lines of the pull request,
   findings were wrong and the other 7 not worth a change. Two pull requests would have been stopped, both wrongly.
   On 16 releases, 35 of 113 findings were wrong. The causes are fixed since, but not measured on new code:
   [numbers and method](#evaluation).
-- **Expect misses.** Of 25 mistakes written by an agent that did not know the rules, 13 were found, and 18 after repairs
-  made for them: [what is still missed](evals/mistakes/README.md#result).
+- **Expect misses.** Of 25 mistakes written by an agent that did not know the rules, 13 were found. Repairs made for these
+  very mistakes bring it to 18 of 25, which is not a measurement: [what is still missed](evals/mistakes/README.md#result).
 - **It is not a proof.** It reads one function at a time and only what the diff changes, in `.py`
   files only: [what it does not do](#what-it-does-not-do).
 - A finding you accept is switched off on its line, with a reason: [usage](#usage).
@@ -374,11 +374,15 @@ chosen by a rule committed before the first scan:
 | Right: worth a change in review | 0 of 14 | 0 of 7 |
 | Pull requests stopped by the default gate | 2 of 60, both wrongly | 0 of 60 |
 
+**Only the first scan is a measurement.** The rules were then changed because of these very findings, so 7 of 7 shows
+that the repairs work, not how often the tool is wrong on your code.
+
 ### Missed mistakes
 
 [`evals/mistakes/`](evals/mistakes/README.md): 25 small mistakes, written by an AI agent that had not seen the rules and
-committed before the first scan. Found: 13 of 25 (0.52, 95% interval 0.33 to 0.70). After repairs made for these
-mistakes: 18 of 25. `python evals/mistakes/run.py` repeats it.
+committed before the first scan. Found: 13 of 25 (0.52, 95% interval 0.33 to 0.70). **Only that is a measurement.** It is
+18 of 25 now, after repairs made for five of these very mistakes, which says nothing about other mistakes.
+`python evals/mistakes/run.py` repeats the count.
 
 The packages, releases and merged pull requests are code of established projects, so they say nothing about recall, or
 about how often agents make these mistakes. In all four labelled sets the labels come from one reader, an AI coding
